@@ -1,0 +1,430 @@
+"""Jinja2 HTML dashboard renderer, summary.json generator, and GitHub Pages publisher."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import logging
+import shutil
+from pathlib import Path
+from typing import Any
+
+import jinja2
+import polars as pl
+
+from config.settings import Settings
+from src.analytics.breadth import MliPercentileBands
+from src.analytics.industry import IndustrySnapshot
+from src.render.charts import (
+    build_mli_chart_html,
+    build_pulse_chart_html,
+    build_rotation_scatter_html,
+)
+
+logger = logging.getLogger(__name__)
+
+TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
+
+
+def _fmt_num(val: float | None, digits: int = 2, suffix: str = "", signed: bool = False) -> str:
+    if val is None:
+        return "—"
+    sign = "+" if signed else ""
+    return f"{val:{sign},.{digits}f}{suffix}"
+
+
+def _fmt_pct_ratio(val: float | None, digits: int = 1, signed: bool = True) -> str:
+    """Format a decimal return (e.g., 0.123 -> +12.3%)."""
+    if val is None:
+        return "—"
+    pct = val * 100.0
+    sign = "+" if signed else ""
+    return f"{pct:{sign}.{digits}f}%"
+
+
+def _sign_cls(val: float | None) -> str:
+    if val is None or abs(val) < 1e-12:
+        return "muted"
+    return "pos" if val > 0 else "neg"
+
+
+def _archetype_pill_cls(archetype: str) -> str:
+    mapping = {
+        "True Broad Leader": "pill-leader",
+        "Broad Leader": "pill-leader",
+        "Narrow-Breadth Trap": "pill-trap",
+        "Defensive Illusion": "pill-defensive",
+        "Fading Leader": "pill-fading",
+        "Lagging Industry": "pill-fading",
+        "Early Turnaround": "pill-turnaround",
+    }
+    return mapping.get(archetype, "pill-neutral")
+
+
+def _breadth_row_view(row: dict[str, Any]) -> dict[str, Any]:
+    up = int(row.get("up_4pct") or 0)
+    dn = int(row.get("dn_4pct") or 0)
+
+    # UP 4% / DN 4%: dark highlight when >= 300; light highlight when < 300 on dominating side
+    if up >= 300:
+        up_cls = "cf-up-dark"
+    elif up > dn:
+        up_cls = "cf-up-light"
+    else:
+        up_cls = ""
+
+    if dn >= 300:
+        dn_cls = "cf-dn-dark"
+    elif dn > up:
+        dn_cls = "cf-dn-light"
+    else:
+        dn_cls = ""
+
+    ratio = row.get("ratio_10d")
+    ratio_cls = "cf-warn-red" if (ratio is not None and ratio < 1.0) else ""
+
+    p20 = row.get("pct_above_20d")
+    if p20 is None:
+        p20_cls = ""
+    elif p20 <= 10.0:
+        p20_cls = "cf-ext-low"
+    elif p20 <= 30.0:
+        p20_cls = "cf-low"
+    elif p20 >= 90.0:
+        p20_cls = "cf-ext-high"
+    elif p20 >= 70.0:
+        p20_cls = "cf-high"
+    else:
+        p20_cls = ""
+
+    p50 = row.get("pct_above_50d")
+    if p50 is None:
+        p50_cls = ""
+    elif p50 <= 20.0:
+        p50_cls = "cf-ext-low"
+    elif p50 <= 30.0:
+        p50_cls = "cf-low"
+    elif p50 >= 80.0:
+        p50_cls = "cf-ext-high"
+    elif p50 >= 70.0:
+        p50_cls = "cf-high"
+    else:
+        p50_cls = ""
+
+    def _atr_cls(v: float | None) -> str:
+        if v is None:
+            return ""
+        if v >= 5.0:
+            return "cf-atr-over"
+        if v <= -5.0:
+            return "cf-atr-under"
+        if v >= 4.0:
+            return "cf-high"
+        if v <= -4.0:
+            return "cf-low"
+        return ""
+
+    spy_atr = row.get("spy_atr_ext")
+    qqq_atr = row.get("qqq_atr_ext")
+    sp_chg = row.get("sp500_chg_pct")
+    date_obj = row["date"]
+    date_str = date_obj.isoformat() if isinstance(date_obj, dt.date) else str(date_obj)
+
+    return {
+        "date": date_str,
+        "sp500_close_fmt": _fmt_num(row.get("sp500_close"), 2),
+        "sp500_chg_fmt": _fmt_num(sp_chg, 2, "%", signed=True),
+        "sp500_chg_cls": _sign_cls(sp_chg),
+        "sp500_is_proxy": bool(row.get("sp500_is_proxy", False)),
+        "up_4pct": up,
+        "up_4pct_cls": up_cls,
+        "dn_4pct": dn,
+        "dn_4pct_cls": dn_cls,
+        "ratio_10d_fmt": _fmt_num(ratio, 2),
+        "ratio_10d_cls": ratio_cls,
+        "pct_20d_fmt": _fmt_num(p20, 1, "%"),
+        "pct_20d_cls": p20_cls,
+        "pct_50d_fmt": _fmt_num(p50, 1, "%"),
+        "pct_50d_cls": p50_cls,
+        "spy_atr_fmt": _fmt_num(spy_atr, 2, signed=True),
+        "spy_atr_cls": _atr_cls(spy_atr),
+        "qqq_atr_fmt": _fmt_num(qqq_atr, 2, signed=True),
+        "qqq_atr_cls": _atr_cls(qqq_atr),
+        "mlt_n_fmt": f"{int(row['mlt_n']):,}" if row.get("mlt_n") is not None else "—",
+        "mom_n_fmt": f"{int(row['mom_universe_n']):,}" if row.get("mom_universe_n") is not None else "—",
+        "mli_pct_fmt": _fmt_num(row.get("mli_pct"), 1, "%"),
+        "breadth_n_fmt": f"{int(row['breadth_universe_n']):,}" if row.get("breadth_universe_n") is not None else "—",
+    }
+
+
+def _describe_mli_regime(mli_pct: float | None, bands: MliPercentileBands) -> str:
+    if mli_pct is None:
+        return "Warm-up (<63d)"
+    if mli_pct <= bands.p05:
+        return "Extreme Washout (<=P5)"
+    if mli_pct <= bands.p10:
+        return "Oversold Zone (<=P10)"
+    if mli_pct < bands.p50:
+        return "Below Median"
+    if mli_pct < bands.p90:
+        return "Healthy Uptrend"
+    if mli_pct < bands.p95:
+        return "Extended (P90-P95)"
+    return "Euphoria (>=P95)"
+
+
+def _format_level_row(rec: dict[str, Any], max_lift: float) -> dict[str, Any]:
+    lift = float(rec.get("lift") or 0.0)
+    z = float(rec.get("z_score") or 0.0)
+    q = float(rec.get("q_value_fdr") if rec.get("q_value_fdr") is not None else 1.0)
+    streak = int(rec.get("streak_days") or 0)
+    tier = str(rec.get("tier") or "neutral")
+    arch = str(rec.get("archetype") or "Neutral")
+
+    if q < 0.05 and abs(z) > 1.96:
+        stars = "**"
+    elif abs(z) > 1.96:
+        stars = "*"
+    else:
+        stars = ""
+
+    bar_pct = min(100.0, (lift / max(max_lift, 2.0)) * 100.0)
+    bar_color = "#16a34a" if tier == "strong" else ("#dc2626" if tier == "weak" else "#64748b")
+
+    if streak > 0:
+        streak_fmt, streak_cls = f"+{streak}d", "pos"
+    elif streak < 0:
+        streak_fmt, streak_cls = f"{streak}d", "neg"
+    else:
+        streak_fmt, streak_cls = "—", "muted"
+
+    return {
+        "industry": rec["industry"],
+        "sector": rec.get("sector") or "",
+        "base_n": int(rec["base_n"]),
+        "mlt_n": int(rec["mlt_n"]),
+        "penetration_fmt": _fmt_num(rec.get("penetration_pct"), 1, "%"),
+        "lift_fmt": f"{lift:.2f}x",
+        "lift_bar_pct": round(bar_pct, 1),
+        "lift_bar_color": bar_color,
+        "z_fmt": f"{z:+.2f}",
+        "z_cls": "pos" if z > 1.96 else ("neg" if z < -1.96 else "muted"),
+        "sig_stars": stars,
+        "streak_fmt": streak_fmt,
+        "streak_cls": streak_cls,
+        "med_63d_fmt": _fmt_pct_ratio(rec.get("med_63d")),
+        "med_63d_cls": _sign_cls(rec.get("med_63d")),
+        "delta_lift_fmt": _fmt_num(rec.get("delta_lift"), 2, signed=True),
+        "delta_lift_cls": _sign_cls(rec.get("delta_lift")),
+        "pace_fmt": _fmt_pct_ratio(rec.get("pace")),
+        "pace_cls": _sign_cls(rec.get("pace")),
+        "archetype": arch,
+        "archetype_cls": _archetype_pill_cls(arch),
+    }
+
+
+def _format_direction_row(rec: dict[str, Any]) -> dict[str, Any]:
+    arch = str(rec.get("archetype") or "Neutral")
+    l_prev = float(rec.get("lift_21d_ago_fixed") or 0.0)
+    l_now = float(rec.get("lift_today_fixed") or 0.0)
+    return {
+        "industry": rec["industry"],
+        "fixed_base_n": int(rec["fixed_base_n"]),
+        "lift_transition_fmt": f"{l_prev:.2f}x → {l_now:.2f}x",
+        "delta_lift_fmt": _fmt_num(rec.get("delta_lift"), 2, signed=True),
+        "med_5d_fmt": _fmt_pct_ratio(rec.get("med_5d")),
+        "med_5d_cls": _sign_cls(rec.get("med_5d")),
+        "med_21d_fmt": _fmt_pct_ratio(rec.get("med_21d")),
+        "med_21d_cls": _sign_cls(rec.get("med_21d")),
+        "med_63d_fmt": _fmt_pct_ratio(rec.get("med_63d")),
+        "med_63d_cls": _sign_cls(rec.get("med_63d")),
+        "pace_fmt": _fmt_pct_ratio(rec.get("pace")),
+        "pace_cls": _sign_cls(rec.get("pace")),
+        "archetype": arch,
+        "archetype_cls": _archetype_pill_cls(arch),
+    }
+
+
+def render_dashboard_html(
+    daily_breadth_df: pl.DataFrame,
+    bands: MliPercentileBands,
+    snapshot: IndustrySnapshot,
+    *,
+    settings: Settings | None = None,
+    is_prelim: bool = False,
+    run_mode: str = "eod",
+    table_days: int = 42,
+    top_n_rotation: int = 10,
+) -> tuple[str, dict[str, Any]]:
+    """Render the self-contained HTML dashboard and machine-readable `summary.json` payload."""
+    cfg = settings or Settings()
+    sorted_breadth = daily_breadth_df.sort("date")
+    recent_breadth = sorted_breadth.tail(table_days).reverse()
+    breadth_views = [_breadth_row_view(r) for r in recent_breadth.to_dicts()]
+
+    latest_raw = sorted_breadth.filter(pl.col("date") == snapshot.date)
+    latest_dict = (
+        latest_raw.to_dicts()[0]
+        if not latest_raw.is_empty()
+        else sorted_breadth.tail(1).to_dicts()[0]
+    )
+    latest_view = _breadth_row_view(latest_dict)
+
+    level_dicts = snapshot.level_table.to_dicts() if not snapshot.level_table.is_empty() else []
+    max_lift = max((float(r.get("lift") or 0.0) for r in level_dicts), default=2.5)
+    strong_rows = [_format_level_row(r, max_lift) for r in level_dicts if r.get("tier") == "strong"]
+    neutral_rows = [_format_level_row(r, max_lift) for r in level_dicts if r.get("tier") == "neutral"]
+    weak_rows = [_format_level_row(r, max_lift) for r in level_dicts if r.get("tier") == "weak"]
+    level_tiers = [
+        ("strong", "Tier 1 · Statistically Strong (z > +1.96, sorted by lift ↓)", strong_rows),
+        ("neutral", "Tier 2 · Noise Band (-1.96 <= z <= +1.96, sorted by lift ↓)", neutral_rows),
+        ("weak", "Tier 3 · Statistically Weak (z < -1.96, sorted by lift ↑)", weak_rows),
+    ]
+
+    dir_dicts = snapshot.direction_table.to_dicts() if not snapshot.direction_table.is_empty() else []
+    strengthening = [
+        _format_direction_row(r)
+        for r in sorted(dir_dicts, key=lambda x: -(x.get("delta_lift") or 0.0))[:top_n_rotation]
+    ]
+    weakening = [
+        _format_direction_row(r)
+        for r in sorted(dir_dicts, key=lambda x: (x.get("delta_lift") or 0.0))[:top_n_rotation]
+    ]
+
+    pulse_chart_html = build_pulse_chart_html(sorted_breadth)
+    mli_chart_html = build_mli_chart_html(sorted_breadth, bands)
+    rotation_scatter_html = build_rotation_scatter_html(snapshot)
+
+    corr_r = snapshot.correlation_r
+    corr_r_fmt = f"{corr_r:+.2f}" if corr_r is not None else "N/A"
+    low_corr_warning = corr_r is not None and abs(corr_r) < 0.35
+
+    generated_at = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    env = jinja2.Environment(
+        loader=jinja2.FileSystemLoader(str(TEMPLATES_DIR)),
+        autoescape=jinja2.select_autoescape(["html", "xml", "j2"]),
+    )
+    template = env.get_template("dashboard.html.j2")
+    html = template.render(
+        report_date=snapshot.date.isoformat(),
+        generated_at=generated_at,
+        is_prelim=is_prelim,
+        run_mode=run_mode,
+        latest=latest_view,
+        mli_regime=_describe_mli_regime(latest_dict.get("mli_pct"), bands),
+        breadth_rows=breadth_views,
+        pulse_chart_html=pulse_chart_html,
+        mli_chart_html=mli_chart_html,
+        rotation_scatter_html=rotation_scatter_html,
+        bands=bands,
+        snapshot=snapshot,
+        level_tiers=level_tiers,
+        top_strengthening=strengthening,
+        top_weakening=weakening,
+        eligible_industries_count=len(level_dicts),
+        min_industry_base=cfg.min_industry_base,
+        unclassified_med_fmt=_fmt_pct_ratio(snapshot.unclassified_med_63d),
+        corr_r_fmt=corr_r_fmt,
+        low_corr_warning=low_corr_warning,
+    )
+
+    summary = {
+        "date": snapshot.date.isoformat(),
+        "generated_at": generated_at,
+        "run_mode": run_mode,
+        "is_prelim": is_prelim,
+        "market": {
+            "sp500_close": latest_dict.get("sp500_close"),
+            "sp500_chg_pct": latest_dict.get("sp500_chg_pct"),
+            "sp500_is_proxy": bool(latest_dict.get("sp500_is_proxy", False)),
+            "up_4pct": int(latest_dict.get("up_4pct") or 0),
+            "dn_4pct": int(latest_dict.get("dn_4pct") or 0),
+            "ratio_10d": latest_dict.get("ratio_10d"),
+            "pct_above_20d": latest_dict.get("pct_above_20d"),
+            "pct_above_50d": latest_dict.get("pct_above_50d"),
+            "breadth_universe_n": int(latest_dict.get("breadth_universe_n") or 0),
+            "spy_atr_ext": latest_dict.get("spy_atr_ext"),
+            "qqq_atr_ext": latest_dict.get("qqq_atr_ext"),
+            "mom_universe_n": int(latest_dict.get("mom_universe_n") or 0),
+            "mlt_n": int(latest_dict.get("mlt_n") or 0),
+            "mli_pct": latest_dict.get("mli_pct"),
+            "mli_regime": _describe_mli_regime(latest_dict.get("mli_pct"), bands),
+        },
+        "mli_bands": bands.to_dict(),
+        "industry_summary": {
+            "eligible_count": len(level_dicts),
+            "strong_count": len(strong_rows),
+            "weak_count": len(weak_rows),
+            "correlation_r": round(corr_r, 4) if corr_r is not None else None,
+            "unclassified_count": snapshot.unclassified_count,
+            "unclassified_pct": round(snapshot.unclassified_pct, 2),
+            "excluded_new_listings_count": snapshot.excluded_new_listings_count,
+            "top_strong": [
+                {
+                    "industry": r["industry"],
+                    "lift": round(float(r["lift"]), 2),
+                    "z_score": round(float(r["z_score"]), 2),
+                    "med_63d": round(float(r["med_63d"]) * 100.0, 1) if r.get("med_63d") is not None else None,
+                    "archetype": r.get("archetype"),
+                }
+                for r in level_dicts[:5]
+                if r.get("tier") == "strong"
+            ],
+            "top_strengthening": [
+                {
+                    "industry": r["industry"],
+                    "delta_lift": round(float(r["delta_lift"]), 2),
+                    "pace": round(float(r["pace"]) * 100.0, 1) if r.get("pace") is not None else None,
+                }
+                for r in sorted(dir_dicts, key=lambda x: -(x.get("delta_lift") or 0.0))[:5]
+            ],
+            "top_weakening": [
+                {
+                    "industry": r["industry"],
+                    "delta_lift": round(float(r["delta_lift"]), 2),
+                    "pace": round(float(r["pace"]) * 100.0, 1) if r.get("pace") is not None else None,
+                }
+                for r in sorted(dir_dicts, key=lambda x: (x.get("delta_lift") or 0.0))[:5]
+            ],
+        },
+    }
+    return html, summary
+
+
+def write_and_publish_report(
+    html: str,
+    summary: dict[str, Any],
+    report_date: dt.date,
+    settings: Settings,
+) -> Path:
+    """Write dated report under `data/outputs/reports/YYYY-MM-DD/` and publish to `site/`."""
+    date_str = report_date.isoformat()
+    report_dir = settings.reports_dir / date_str
+    report_dir.mkdir(parents=True, exist_ok=True)
+
+    html_path = report_dir / "index.html"
+    summary_path = report_dir / "summary.json"
+    html_path.write_text(html, encoding="utf-8")
+    summary_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    # Publish static site for GitHub Pages / Cloudflare Pages
+    site_dir = settings.site_dir
+    dated_site_dir = site_dir / date_str
+    dated_site_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(html_path, site_dir / "index.html")
+    shutil.copy2(summary_path, site_dir / "summary.json")
+    shutil.copy2(html_path, dated_site_dir / "index.html")
+    shutil.copy2(summary_path, dated_site_dir / "summary.json")
+
+    # Maintain archive manifest
+    available_dates = sorted(
+        [p.name for p in settings.reports_dir.iterdir() if p.is_dir() and (p / "index.html").exists()],
+        reverse=True,
+    )
+    (site_dir / "history.json").write_text(
+        json.dumps({"latest": date_str, "dates": available_dates}, indent=2),
+        encoding="utf-8",
+    )
+
+    logger.info("Published report to %s and %s.", html_path, site_dir / "index.html")
+    return html_path

@@ -1,0 +1,141 @@
+sic_start,sic_end,industry,sector,priority
+# =============================================================================
+# 4-Digit SEC SIC -> 46 Custom Equity Market Industries
+# Matching rule: narrower/higher-priority rules override broader range rules.
+# Priority 1 = exact or specialized 4-digit sub-industry override
+# Priority 2 = 3-digit / narrow range
+# Priority 3 = broad 2-digit fallback (keeps unclassified < 2%)
+# =============================================================================
+# --- Technology & Telecom ---
+3674,3674,Semiconductors,Technology,1
+3559,3559,Semiconductors,Technology,1
+3670,3679,Electronic Components,Technology,2
+3570,3579,Computer & Hardware,Technology,2
+3660,3669,Telecom & Networking Equipment,Technology,2
+3825,3829,Testing & Scientific Instruments,Technology,1
+7372,7372,Software & Cloud,Technology,1
+7371,7371,Software & Cloud,Technology,1
+7374,7374,Software & Cloud,Technology,1
+7370,7379,IT Services & Consulting,Technology,2
+4812,4813,Telecom Carriers,Communication Services,1
+4822,4822,Telecom Carriers,Communication Services,1
+4899,4899,Telecom Carriers,Communication Services,1
+# --- Health Care ---
+2833,2836,Biotech & Pharma,Health Care,1
+3841,3851,Medical Devices & Instruments,Health Care,1
+3826,3826,Medical Devices & Instruments,Health Care,1
+5047,5047,Medical Devices & Instruments,Health Care,1
+5122,5122,Health Care Distribution,Health Care,1
+5912,5912,Health Care Distribution,Health Care,1
+8000,8099,Health Care Services,Health Care,2
+8731,8731,Biotech & Pharma,Health Care,1
+# --- Financials & Real Estate ---
+6021,6036,Regional & Commercial Banks,Financials,1
+6000,6099,Regional & Commercial Banks,Financials,3
+6141,6172,Crypto & Specialty Finance,Financials,1
+6199,6199,Crypto & Specialty Finance,Financials,1
+6100,6199,Crypto & Specialty Finance,Financials,2
+6200,6282,Capital Markets & Asset Mgmt,Financials,1
+6200,6299,Capital Markets & Asset Mgmt,Financials,2
+6722,6726,Capital Markets & Asset Mgmt,Financials,1
+6311,6411,Insurance,Financials,1
+6300,6499,Insurance,Financials,2
+6798,6798,REITs & Real Estate,Real Estate,1
+6500,6553,REITs & Real Estate,Real Estate,2
+6700,6799,Financial Holding & Royalty,Financials,3
+# --- Energy & Utilities ---
+1311,1311,Oil & Gas Exploration & Prod,Energy,1
+1381,1389,Oil & Gas Services & Equipment,Energy,1
+4610,4619,Oil & Gas Midstream,Energy,1
+4922,4924,Oil & Gas Midstream,Energy,1
+2911,2999,Refining & Integrated Energy,Energy,1
+5171,5172,Refining & Integrated Energy,Energy,1
+1220,1221,Coal & Consumable Fuels,Energy,1
+4911,4911,Utilities - Electric & Gas,Utilities,1
+4931,4932,Utilities - Electric & Gas,Utilities,1
+4941,4941,Utilities - Electric & Gas,Utilities,1
+4950,4959,Waste & Environmental Services,Industrials,1
+4900,4999,Utilities - Electric & Gas,Utilities,3
+3691,3692,Clean Energy & Storage,Industrials,1
+# --- Industrials & Aerospace ---
+3720,3728,Aerospace & Defense,Industrials,1
+3760,3769,Aerospace & Defense,Industrials,1
+3812,3812,Aerospace & Defense,Industrials,1
+3480,3489,Aerospace & Defense,Industrials,1
+3510,3569,Industrial Machinery & Robotics,Industrials,2
+3580,3599,Industrial Machinery & Robotics,Industrials,2
+3500,3599,Industrial Machinery & Robotics,Industrials,3
+3612,3629,Electrical Equipment & Power,Industrials,1
+3600,3699,Electrical Equipment & Power,Industrials,3
+1520,1799,Construction & Engineering,Industrials,2
+8711,8711,Construction & Engineering,Industrials,1
+2400,2499,Building Products & Materials,Industrials,2
+3241,3299,Building Products & Materials,Industrials,2
+5030,5039,Building Products & Materials,Industrials,1
+5211,5211,Home Improvement & Auto Retail,Consumer Discretionary,1
+3400,3499,Metal Fabrication & Industrial Parts,Industrials,3
+3800,3899,Testing & Scientific Instruments,Technology,3
+3900,3999,Misc Manufacturing,Industrials,3
+# --- Materials & Mining ---
+1040,1044,Gold & Precious Metals,Materials,1
+1000,1099,Metals & Mining,Materials,2
+1400,1499,Metals & Mining,Materials,2
+3310,3357,Steel & Aluminum,Materials,1
+3300,3399,Steel & Aluminum,Materials,2
+2810,2821,Chemicals & Specialty Materials,Materials,1
+2851,2899,Chemicals & Specialty Materials,Materials,1
+2870,2879,Agriculture & Fertilizers,Materials,1
+2800,2899,Chemicals & Specialty Materials,Materials,3
+2600,2679,Paper & Packaging,Materials,2
+3080,3089,Paper & Packaging,Materials,2
+3000,3099,Chemicals & Specialty Materials,Materials,3
+3200,3239,Building Products & Materials,Industrials,3
+# --- Transportation & Autos ---
+3711,3716,Automobiles & EVs,Consumer Discretionary,1
+3751,3751,Automobiles & EVs,Consumer Discretionary,1
+3700,3799,Automobiles & EVs,Consumer Discretionary,3
+4512,4581,Airlines & Air Freight,Industrials,1
+4011,4013,Railroads & Trucking,Industrials,1
+4210,4231,Railroads & Trucking,Industrials,1
+4400,4499,Marine Shipping & Logistics,Industrials,1
+4700,4789,Marine Shipping & Logistics,Industrials,2
+# --- Consumer Discretionary & Media ---
+5961,5961,E-Commerce & Internet Media,Consumer Discretionary,1
+7375,7375,E-Commerce & Internet Media,Communication Services,1
+4832,4841,Media & Entertainment,Communication Services,1
+7812,7841,Media & Entertainment,Communication Services,1
+7900,7999,"Gaming, Leisure & Travel",Consumer Discretionary,1
+7000,7041,"Gaming, Leisure & Travel",Consumer Discretionary,1
+4724,4725,"Gaming, Leisure & Travel",Consumer Discretionary,1
+2700,2799,Media & Entertainment,Communication Services,2
+5500,5599,Home Improvement & Auto Retail,Consumer Discretionary,2
+5200,5271,Home Improvement & Auto Retail,Consumer Discretionary,2
+5311,5399,Specialty & Broadline Retail,Consumer Discretionary,2
+5600,5735,Specialty & Broadline Retail,Consumer Discretionary,2
+5900,5999,Specialty & Broadline Retail,Consumer Discretionary,3
+5812,5813,Restaurants & Food Service,Consumer Discretionary,1
+2200,2399,"Apparel, Footwear & Luxury",Consumer Discretionary,2
+3100,3199,"Apparel, Footwear & Luxury",Consumer Discretionary,2
+2500,2599,Home Furnishings & Appliances,Consumer Discretionary,2
+3630,3639,Home Furnishings & Appliances,Consumer Discretionary,1
+3651,3652,Home Furnishings & Appliances,Consumer Discretionary,1
+# --- Consumer Staples & Agriculture ---
+5400,5499,Grocery & Staples Retail,Consumer Staples,2
+2080,2086,Beverages & Tobacco,Consumer Staples,1
+2100,2141,Beverages & Tobacco,Consumer Staples,1
+2000,2099,Packaged Food & Agribusiness,Consumer Staples,2
+0100,0999,Agriculture & Fertilizers,Materials,2
+2840,2844,Household & Personal Products,Consumer Staples,1
+5140,5149,Grocery & Staples Retail,Consumer Staples,2
+# --- Commercial, Wholesale & Business Services ---
+5000,5199,Wholesale & Industrial Distribution,Industrials,3
+7361,7363,Staffing & Education Services,Industrials,1
+8200,8299,Staffing & Education Services,Consumer Discretionary,2
+7381,7382,Commercial & Business Services,Industrials,1
+7310,7359,Commercial & Business Services,Industrials,2
+7380,7399,Commercial & Business Services,Industrials,2
+8700,8748,Commercial & Business Services,Industrials,2
+7200,7299,Commercial & Business Services,Consumer Discretionary,3
+7500,7699,Commercial & Business Services,Industrials,3
+8111,8999,Commercial & Business Services,Industrials,3
+9995,9999,Conglomerates & Special Purpose,Industrials,3

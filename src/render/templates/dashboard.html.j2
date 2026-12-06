@@ -1,0 +1,593 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>US Market Breadth &amp; Industry Momentum Monitor — {{ report_date }}</title>
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --accent: #2563eb;
+      --green-dark: #15803d;
+      --green-bg: #dcfce7;
+      --green-soft: #f0fdf4;
+      --red-dark: #991b1b;
+      --red-bg: #fee2e2;
+      --red-soft: #fef2f2;
+      --amber-bg: #fef3c7;
+      --amber-text: #92400e;
+      --table-stripe: #f8fafc;
+    }
+    [data-theme="dark"] {
+      --bg: #0b1120;
+      --card: #111827;
+      --border: #1f2937;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #60a5fa;
+      --green-dark: #4ade80;
+      --green-bg: rgba(22, 163, 74, 0.28);
+      --green-soft: rgba(22, 163, 74, 0.14);
+      --red-dark: #f87171;
+      --red-bg: rgba(220, 38, 38, 0.28);
+      --red-soft: rgba(220, 38, 38, 0.14);
+      --amber-bg: rgba(217, 119, 6, 0.25);
+      --amber-text: #fbbf24;
+      --table-stripe: #0f172a;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+      font-size: 13.5px;
+    }
+    .container { max-width: 1380px; margin: 0 auto; padding: 20px 20px 48px; }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 18px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .title-group h1 { margin: 0; font-size: 1.45rem; letter-spacing: -0.02em; }
+    .subtitle { color: var(--muted); font-size: 0.85rem; margin-top: 3px; }
+    .header-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+    }
+    .badge-eod { background: var(--green-bg); color: var(--green-dark); }
+    .badge-prelim { background: var(--amber-bg); color: var(--amber-text); }
+    .badge-demo { background: #dbeafe; color: #1d4ed8; }
+    .btn {
+      background: var(--card);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 6px 11px;
+      font-size: 0.8rem;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .btn:hover { border-color: var(--accent); color: var(--accent); }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    .kpi-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 13px 15px;
+    }
+    .kpi-label { color: var(--muted); font-size: 0.76rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; }
+    .kpi-value { font-size: 1.38rem; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
+    .kpi-sub { font-size: 0.78rem; color: var(--muted); margin-top: 3px; font-variant-numeric: tabular-nums; }
+    .section {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 20px;
+      margin-bottom: 20px;
+    }
+    .section-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .section-head h2 { margin: 0; font-size: 1.08rem; }
+    .section-meta { color: var(--muted); font-size: 0.8rem; }
+    .table-wrap { overflow-x: auto; max-height: 540px; border: 1px solid var(--border); border-radius: 8px; }
+    .table-wrap-full { overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; }
+    table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 0.84rem; }
+    th, td { padding: 7px 10px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }
+    th {
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      background: var(--card);
+      color: var(--muted);
+      font-weight: 600;
+      font-size: 0.76rem;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      border-bottom: 2px solid var(--border);
+    }
+    td.left, th.left { text-align: left; }
+    tbody tr:nth-child(even) { background: var(--table-stripe); }
+    /* Conditional formatting cell styles matching Section 3.2 thresholds */
+    .cf-up-dark { background: #15803d !important; color: #ffffff !important; font-weight: 700; }
+    .cf-up-light { background: var(--green-bg) !important; color: var(--green-dark) !important; font-weight: 600; }
+    .cf-dn-dark { background: #991b1b !important; color: #ffffff !important; font-weight: 700; }
+    .cf-dn-light { background: var(--red-bg) !important; color: var(--red-dark) !important; font-weight: 600; }
+    .cf-warn-red { background: var(--red-bg) !important; color: var(--red-dark) !important; font-weight: 600; }
+    .cf-ext-low { background: #991b1b !important; color: #ffffff !important; font-weight: 700; }
+    .cf-low { background: var(--red-soft) !important; color: var(--red-dark) !important; font-weight: 600; }
+    .cf-high { background: var(--green-soft) !important; color: var(--green-dark) !important; font-weight: 600; }
+    .cf-ext-high { background: #15803d !important; color: #ffffff !important; font-weight: 700; }
+    .cf-atr-over { background: #92400e !important; color: #ffffff !important; font-weight: 700; }
+    .cf-atr-under { background: #1d4ed8 !important; color: #ffffff !important; font-weight: 700; }
+    .pos { color: var(--green-dark); font-weight: 600; }
+    .neg { color: var(--red-dark); font-weight: 600; }
+    .muted { color: var(--muted); }
+    .tier-row td {
+      background: var(--bg) !important;
+      font-weight: 700;
+      text-align: left;
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      padding: 8px 10px;
+    }
+    .tier-strong { color: var(--green-dark); border-left: 4px solid #16a34a; }
+    .tier-neutral { color: var(--muted); border-left: 4px solid #64748b; }
+    .tier-weak { color: var(--red-dark); border-left: 4px solid #dc2626; }
+    .lift-cell { display: inline-flex; align-items: center; gap: 8px; justify-content: flex-end; min-width: 118px; }
+    .lift-bar-bg {
+      position: relative;
+      width: 68px;
+      height: 8px;
+      background: var(--border);
+      border-radius: 4px;
+      overflow: hidden;
+    }
+    .lift-bar-fill { height: 100%; border-radius: 4px; }
+    .pill {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 600;
+    }
+    .pill-leader { background: var(--green-bg); color: var(--green-dark); }
+    .pill-trap { background: var(--amber-bg); color: var(--amber-text); }
+    .pill-defensive { background: #e0e7ff; color: #3730a3; }
+    .pill-fading { background: var(--red-bg); color: var(--red-dark); }
+    .pill-turnaround { background: #ccfbf1; color: #0f766e; }
+    .pill-neutral { background: var(--bg); color: var(--muted); border: 1px solid var(--border); }
+    .two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(520px, 1fr)); gap: 16px; margin-top: 14px; }
+    .chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(540px, 1fr)); gap: 18px; margin-bottom: 20px; }
+    .filter-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; align-items: center; }
+    .filter-bar input, .filter-bar select {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 6px 10px;
+      font-size: 0.82rem;
+    }
+    .footer-note {
+      margin-top: 10px;
+      padding: 10px 12px;
+      background: var(--bg);
+      border-radius: 8px;
+      font-size: 0.79rem;
+      color: var(--muted);
+    }
+    .alert-inline {
+      margin-bottom: 12px;
+      padding: 9px 12px;
+      border-radius: 8px;
+      background: var(--amber-bg);
+      color: var(--amber-text);
+      font-size: 0.82rem;
+      font-weight: 500;
+    }
+    @media print {
+      body { background: #fff; color: #000; font-size: 11px; }
+      .header-controls, .filter-bar { display: none !important; }
+      .section { break-inside: avoid; border: 1px solid #cbd5e1; box-shadow: none; }
+      .table-wrap { max-height: none; overflow: visible; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="title-group">
+        <h1>US Market Breadth &amp; Industry Momentum Monitor</h1>
+        <div class="subtitle">
+          As of <strong>{{ report_date }}</strong> &middot; Generated {{ generated_at }} &middot; Free-Tier SIP / EDGAR / FRED Stack
+        </div>
+      </div>
+      <div class="header-controls">
+        {% if run_mode == 'demo' %}
+          <span class="badge badge-demo">DEMO SYNTHETIC DATA</span>
+        {% elif is_prelim %}
+          <span class="badge badge-prelim">PRELIM &middot; 16:20 ET</span>
+        {% else %}
+          <span class="badge badge-eod">FINAL EOD</span>
+        {% endif %}
+        <button class="btn" type="button" onclick="toggleTheme()">Toggle Theme</button>
+        <button class="btn" type="button" onclick="window.print()">Print / Save PDF</button>
+      </div>
+    </header>
+
+    {% if latest.sp500_is_proxy %}
+      <div class="alert-inline">
+        Official FRED <code>SP500</code> close publishes ~21:00 ET. Today's S&amp;P 500 close is marked as a preliminary SPY-return proxy and will be replaced automatically on the 21:30 ET EOD reconciliation pass.
+      </div>
+    {% endif %}
+
+    <!-- KPI Cards -->
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">S&amp;P 500 Close {% if latest.sp500_is_proxy %}(Proxy){% endif %}</div>
+        <div class="kpi-value">{{ latest.sp500_close_fmt }}</div>
+        <div class="kpi-sub {{ latest.sp500_chg_cls }}">{{ latest.sp500_chg_fmt }} daily</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">4% Pulse (UP / DN)</div>
+        <div class="kpi-value">
+          <span class="pos">{{ latest.up_4pct }}</span> / <span class="neg">{{ latest.dn_4pct }}</span>
+        </div>
+        <div class="kpi-sub">10d Ratio: <strong class="{{ latest.ratio_10d_cls }}">{{ latest.ratio_10d_fmt }}</strong></div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Breadth (&gt;20D / &gt;50D)</div>
+        <div class="kpi-value">{{ latest.pct_20d_fmt }} / {{ latest.pct_50d_fmt }}</div>
+        <div class="kpi-sub">股票總數 U<sub>breadth</sub>: {{ latest.breadth_n_fmt }}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">SPY / QQQ ATR Ext</div>
+        <div class="kpi-value">{{ latest.spy_atr_fmt }} / {{ latest.qqq_atr_fmt }}</div>
+        <div class="kpi-sub">(Close &minus; EMA50) / ATR14</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">動力股佔比 (MLI %)</div>
+        <div class="kpi-value">{{ latest.mli_pct_fmt }}</div>
+        <div class="kpi-sub">MLT N: {{ latest.mlt_n_fmt }} / {{ latest.mom_n_fmt }} &middot; {{ mli_regime }}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Rotation Corr r(Δlift, pace)</div>
+        <div class="kpi-value">{{ corr_r_fmt }}</div>
+        <div class="kpi-sub">{{ eligible_industries_count }} eligible industries (base &ge; 20)</div>
+      </div>
+    </div>
+
+    <!-- Section 1: Daily Breadth Table -->
+    <section class="section">
+      <div class="section-head">
+        <h2>Section 1 &middot; Daily Breadth &amp; Momentum Table (Last {{ breadth_rows|length }} Sessions)</h2>
+        <div class="section-meta">U<sub>breadth</sub>: Close &ge; $5, Vol &ge; 300k &middot; U<sub>mom</sub>: Close &ge; $5, $Vol &ge; $5M</div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th class="left">Date</th>
+              <th>S&amp;P 500</th>
+              <th>Chg %</th>
+              <th>UP 4%</th>
+              <th>DN 4%</th>
+              <th>10d Ratio</th>
+              <th>% &gt; 20D</th>
+              <th>% &gt; 50D</th>
+              <th>SPY ATR</th>
+              <th>QQQ ATR</th>
+              <th>MLT N</th>
+              <th>動力股佔比</th>
+              <th>股票總數</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in breadth_rows %}
+              <tr>
+                <td class="left"><strong>{{ row.date }}</strong>{% if row.sp500_is_proxy %} <span class="muted">*</span>{% endif %}</td>
+                <td>{{ row.sp500_close_fmt }}</td>
+                <td class="{{ row.sp500_chg_cls }}">{{ row.sp500_chg_fmt }}</td>
+                <td class="{{ row.up_4pct_cls }}">{{ row.up_4pct }}</td>
+                <td class="{{ row.dn_4pct_cls }}">{{ row.dn_4pct }}</td>
+                <td class="{{ row.ratio_10d_cls }}">{{ row.ratio_10d_fmt }}</td>
+                <td class="{{ row.pct_20d_cls }}">{{ row.pct_20d_fmt }}</td>
+                <td class="{{ row.pct_50d_cls }}">{{ row.pct_50d_fmt }}</td>
+                <td class="{{ row.spy_atr_cls }}">{{ row.spy_atr_fmt }}</td>
+                <td class="{{ row.qqq_atr_cls }}">{{ row.qqq_atr_fmt }}</td>
+                <td>{{ row.mlt_n_fmt }}</td>
+                <td>{{ row.mli_pct_fmt }}</td>
+                <td>{{ row.breadth_n_fmt }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Sections 2 & 3 Charts -->
+    <div class="chart-grid">
+      <section class="section" style="margin-bottom:0;">
+        <div class="section-head">
+          <h2>Section 2 &middot; 4% Momentum Pulse</h2>
+          <div class="section-meta">Institutional thrust (&ge; +300) vs. liquidation (&le; &minus;300)</div>
+        </div>
+        {{ pulse_chart_html | safe }}
+      </section>
+
+      <section class="section" style="margin-bottom:0;">
+        <div class="section-head">
+          <h2>Section 3 &middot; Momentum Leader % (動力股佔比)</h2>
+          <div class="section-meta">
+            Bands:
+            {% if bands.source == 'empirical' %}
+              Empirical ({{ bands.sample_days }} sessions)
+            {% else %}
+              10Y Reference Benchmark (local: {{ bands.sample_days }} sessions)
+            {% endif %}
+          </div>
+        </div>
+        {{ mli_chart_html | safe }}
+        <div class="footer-note">
+          Percentile bands — P5: <strong>{{ "%.1f"|format(bands.p05) }}%</strong> (Washout) &middot;
+          P10: <strong>{{ "%.1f"|format(bands.p10) }}%</strong> &middot;
+          Median: <strong>{{ "%.1f"|format(bands.p50) }}%</strong> &middot;
+          P90: <strong>{{ "%.1f"|format(bands.p90) }}%</strong> &middot;
+          P95: <strong>{{ "%.1f"|format(bands.p95) }}%</strong> (Euphoria)
+        </div>
+      </section>
+    </div>
+
+    <!-- Section 4: Industry Momentum — Level Table -->
+    <section class="section">
+      <div class="section-head">
+        <h2>Section 4 &middot; Industry Momentum — Level Table</h2>
+        <div class="section-meta">
+          Market Baseline p<sub>0</sub> = <strong>{{ "%.2f"|format(snapshot.market_p0 * 100.0) }}%</strong>
+          ({{ snapshot.market_mlt_n }} / {{ snapshot.market_base_n }}) &middot;
+          <code>**</code> = BH-FDR q &lt; 0.05, <code>*</code> = |z| &gt; 1.96
+        </div>
+      </div>
+
+      <div class="filter-bar">
+        <input id="indSearch" type="text" placeholder="Filter industry or sector..." oninput="filterLevelTable()">
+        <select id="tierFilter" onchange="filterLevelTable()">
+          <option value="all">All Tiers</option>
+          <option value="strong">Tier 1: Strong (z &gt; +1.96)</option>
+          <option value="neutral">Tier 2: Noise Band</option>
+          <option value="weak">Tier 3: Weak (z &lt; -1.96)</option>
+        </select>
+        <select id="archFilter" onchange="filterLevelTable()">
+          <option value="all">All Signal Archetypes</option>
+          <option value="True Broad Leader">True Broad Leader</option>
+          <option value="Narrow-Breadth Trap">Narrow-Breadth Trap</option>
+          <option value="Defensive Illusion">Defensive Illusion</option>
+          <option value="Fading Leader">Fading Leader</option>
+          <option value="Early Turnaround">Early Turnaround</option>
+        </select>
+      </div>
+
+      <div class="table-wrap-full">
+        <table id="levelTable">
+          <thead>
+            <tr>
+              <th class="left">Industry</th>
+              <th>BASE</th>
+              <th>MLT N</th>
+              <th>滲透率%</th>
+              <th>Lift (p<sub>i</sub>/p<sub>0</sub>)</th>
+              <th>z-Score</th>
+              <th>Streak</th>
+              <th>季度 MEDIAN</th>
+              <th>Δlift</th>
+              <th>pace</th>
+              <th class="left">Playbook Signal</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for tier_key, tier_title, tier_rows in level_tiers %}
+              <tr class="tier-row" data-tier-header="{{ tier_key }}">
+                <td colspan="11" class="tier-{{ tier_key }}">{{ tier_title }} ({{ tier_rows|length }})</td>
+              </tr>
+              {% for r in tier_rows %}
+                <tr data-tier="{{ tier_key }}" data-name="{{ (r.industry ~ ' ' ~ r.sector)|lower }}" data-arch="{{ r.archetype }}">
+                  <td class="left">
+                    <strong>{{ r.industry }}</strong>
+                    <div class="muted" style="font-size:0.72rem;">{{ r.sector }}</div>
+                  </td>
+                  <td>{{ r.base_n }}</td>
+                  <td>{{ r.mlt_n }}</td>
+                  <td>{{ r.penetration_fmt }}</td>
+                  <td>
+                    <div class="lift-cell">
+                      <span>{{ r.lift_fmt }}</span>
+                      <div class="lift-bar-bg">
+                        <div class="lift-bar-fill" style="width: {{ r.lift_bar_pct }}%; background: {{ r.lift_bar_color }};"></div>
+                      </div>
+                    </div>
+                  </td>
+                  <td class="{{ r.z_cls }}">{{ r.z_fmt }}{{ r.sig_stars }}</td>
+                  <td class="{{ r.streak_cls }}">{{ r.streak_fmt }}</td>
+                  <td class="{{ r.med_63d_cls }}">{{ r.med_63d_fmt }}</td>
+                  <td class="{{ r.delta_lift_cls }}">{{ r.delta_lift_fmt }}</td>
+                  <td class="{{ r.pace_cls }}">{{ r.pace_fmt }}</td>
+                  <td class="left"><span class="pill {{ r.archetype_cls }}">{{ r.archetype }}</span></td>
+                </tr>
+              {% endfor %}
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="footer-note">
+        <strong>Excluded from ranking:</strong>
+        Unclassified stocks = <strong>{{ snapshot.unclassified_count }}</strong> ({{ "%.2f"|format(snapshot.unclassified_pct) }}% of U<sub>mom</sub>, 63d median = {{ unclassified_med_fmt }}) &middot;
+        Small industries (base &lt; {{ min_industry_base }}) = <strong>{{ snapshot.small_industry_count }}</strong> groups ({{ snapshot.small_industry_stock_count }} stocks).
+        &middot; <em>Multiple-testing note:</em> Across {{ eligible_industries_count }} eligible industries at |z| &gt; 1.96, ~{{ "%.1f"|format(eligible_industries_count * 0.05) }} false positives/day occur by chance; prioritize industries with <code>**</code> (BH-FDR q &lt; 0.05) and multi-day persistence streaks.
+      </div>
+    </section>
+
+    <!-- Section 5: Industry Momentum — Direction (Δlift & pace) -->
+    <section class="section">
+      <div class="section-head">
+        <h2>Section 5 &middot; Industry Momentum — Direction (Fixed-Cohort Δlift &amp; pace)</h2>
+        <div class="section-meta">
+          Fixed Cohort N = <strong>{{ snapshot.fixed_cohort_n }}</strong> &middot;
+          p<sub>0</sub>(t&minus;21 &rarr; t) = {{ "%.1f"|format(snapshot.fixed_p0_21d_ago * 100.0) }}% &rarr; {{ "%.1f"|format(snapshot.fixed_p0_today * 100.0) }}% &middot;
+          Pearson r(Δlift, pace) = <strong>{{ corr_r_fmt }}</strong>
+        </div>
+      </div>
+
+      {% if low_corr_warning %}
+        <div class="alert-inline">
+          Low cross-sectional correlation (r = {{ corr_r_fmt }}): relative share shifts (Δlift) and absolute return acceleration (pace) are diverging today. Read both columns together to avoid Defensive / "Falling-Less" Illusions.
+        </div>
+      {% endif %}
+
+      {{ rotation_scatter_html | safe }}
+
+      <div class="two-col">
+        <div>
+          <h3 style="margin: 0 0 8px; font-size: 0.94rem; color: var(--green-dark);">Top Strengthening Industries (by Δlift)</h3>
+          <div class="table-wrap-full">
+            <table>
+              <thead>
+                <tr>
+                  <th class="left">Industry</th>
+                  <th>Base</th>
+                  <th>Lift (t-21→t)</th>
+                  <th>Δlift</th>
+                  <th>5d Med</th>
+                  <th>21d Med</th>
+                  <th>63d Med</th>
+                  <th>pace</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for r in top_strengthening %}
+                  <tr>
+                    <td class="left">
+                      <strong>{{ r.industry }}</strong>
+                      <div><span class="pill {{ r.archetype_cls }}">{{ r.archetype }}</span></div>
+                    </td>
+                    <td>{{ r.fixed_base_n }}</td>
+                    <td>{{ r.lift_transition_fmt }}</td>
+                    <td class="pos">{{ r.delta_lift_fmt }}</td>
+                    <td class="{{ r.med_5d_cls }}">{{ r.med_5d_fmt }}</td>
+                    <td class="{{ r.med_21d_cls }}">{{ r.med_21d_fmt }}</td>
+                    <td class="{{ r.med_63d_cls }}">{{ r.med_63d_fmt }}</td>
+                    <td class="{{ r.pace_cls }}">{{ r.pace_fmt }}</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div>
+          <h3 style="margin: 0 0 8px; font-size: 0.94rem; color: var(--red-dark);">Top Weakening Industries (by Δlift)</h3>
+          <div class="table-wrap-full">
+            <table>
+              <thead>
+                <tr>
+                  <th class="left">Industry</th>
+                  <th>Base</th>
+                  <th>Lift (t-21→t)</th>
+                  <th>Δlift</th>
+                  <th>5d Med</th>
+                  <th>21d Med</th>
+                  <th>63d Med</th>
+                  <th>pace</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for r in top_weakening %}
+                  <tr>
+                    <td class="left">
+                      <strong>{{ r.industry }}</strong>
+                      <div><span class="pill {{ r.archetype_cls }}">{{ r.archetype }}</span></div>
+                    </td>
+                    <td>{{ r.fixed_base_n }}</td>
+                    <td>{{ r.lift_transition_fmt }}</td>
+                    <td class="neg">{{ r.delta_lift_fmt }}</td>
+                    <td class="{{ r.med_5d_cls }}">{{ r.med_5d_fmt }}</td>
+                    <td class="{{ r.med_21d_cls }}">{{ r.med_21d_fmt }}</td>
+                    <td class="{{ r.med_63d_cls }}">{{ r.med_63d_fmt }}</td>
+                    <td class="{{ r.pace_cls }}">{{ r.pace_fmt }}</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="footer-note">
+        <strong>Fixed-Cohort Note:</strong> Excluded <strong>{{ snapshot.excluded_new_listings_count }}</strong> newly listed stocks lacking valid prices at t&minus;21 and t&minus;84 so Δlift measures pure share rotation on a constant constituent set. Live monitoring metric only (do not backtest without historical point-in-time constituents).
+      </div>
+    </section>
+  </div>
+
+  <script>
+    (function initTheme() {
+      const saved = localStorage.getItem("mm_theme");
+      if (saved === "dark") document.documentElement.setAttribute("data-theme", "dark");
+    })();
+    function toggleTheme() {
+      const cur = document.documentElement.getAttribute("data-theme");
+      const next = cur === "dark" ? "light" : "dark";
+      document.documentElement.setAttribute("data-theme", next);
+      localStorage.setItem("mm_theme", next);
+    }
+    function filterLevelTable() {
+      const q = (document.getElementById("indSearch").value || "").trim().toLowerCase();
+      const tier = document.getElementById("tierFilter").value;
+      const arch = document.getElementById("archFilter").value;
+      const rows = document.querySelectorAll("#levelTable tbody tr[data-tier]");
+      const visibleCount = { strong: 0, neutral: 0, weak: 0 };
+      rows.forEach((tr) => {
+        const matchQ = !q || tr.dataset.name.includes(q);
+        const matchT = tier === "all" || tr.dataset.tier === tier;
+        const matchA = arch === "all" || tr.dataset.arch === arch;
+        const show = matchQ && matchT && matchA;
+        tr.style.display = show ? "" : "none";
+        if (show) visibleCount[tr.dataset.tier] += 1;
+      });
+      document.querySelectorAll("#levelTable tbody tr[data-tier-header]").forEach((hdr) => {
+        const t = hdr.dataset.tierHeader;
+        hdr.style.display = visibleCount[t] > 0 ? "" : "none";
+      });
+    }
+  </script>
+</body>
+</html>
