@@ -3,13 +3,13 @@ name: US Market Breadth & Industry Momentum Monitor
 on:
   schedule:
     # Pass 1 — Fast Post-Close Prelim (16:20 ET)
-    # Dual UTC entries handle EDT (UTC-4) & EST (UTC-5); `--check-schedule` exits cleanly on mismatch.
-    - cron: "20 20 * * 1-5"  # 16:20 EDT
-    - cron: "20 21 * * 1-5"  # 16:20 EST
-    # Pass 2 — Evening EOD Reconciliation (21:30 ET, after FRED ~21:00 ET SP500 publication)
+    # Dual UTC triggers handle EDT (UTC-4) & EST (UTC-5); `--check-schedule` exits cleanly on mismatch.
+    - cron: "25 20 * * 1-5"  # 16:25 EDT
+    - cron: "25 21 * * 1-5"  # 16:25 EST
+    # Pass 2 — Evening EOD Reconciliation (21:30 ET: post-settlement + keyless FRED SP500 print)
     - cron: "30 1 * * 2-6"   # 21:30 EDT (Mon-Fri evening)
     - cron: "30 2 * * 2-6"   # 21:30 EST (Mon-Fri evening)
-    # Weekly Sunday Metadata Sync + 150-day Split Reconciliation (14:00 UTC Sun)
+    # Weekly Sunday Refresh (Nasdaq Trader + incremental EDGAR SIC + 140d split refresh)
     - cron: "0 14 * * 0"
 
   workflow_dispatch:
@@ -22,20 +22,14 @@ on:
         options:
           - prelim
           - eod
-          - sync-meta
-          - backfill
-          - reconcile-splits
+          - bootstrap
+          - weekly-refresh
           - render
           - demo
-      backfill_days:
-        description: "Trading days for backfill mode (ignored by other modes)"
+      bootstrap_days:
+        description: "Trading days for bootstrap mode (default: 200 for full 6m MLI chart)"
         required: false
-        default: "120"
-        type: string
-      backfill_start_date:
-        description: "Optional explicit backfill start date (e.g. 2016-01-01)"
-        required: false
-        default: ""
+        default: "200"
         type: string
       notify:
         description: "Send Telegram/Discord digest"
@@ -59,11 +53,10 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     env:
+      # Only 1 API key required (Alpaca free paper-trading keys) + SEC contact User-Agent
       ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
       ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
-      ALPACA_FEED: ${{ vars.ALPACA_FEED || 'delayed_sip' }}
-      MASSIVE_API_KEY: ${{ secrets.MASSIVE_API_KEY }}
-      FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+      ALPACA_FEED: ${{ vars.ALPACA_FEED || 'sip' }}
       SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT || 'USMarketMonitor github-actions@example.com' }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -96,9 +89,9 @@ jobs:
           else
             CRON="${{ github.event.schedule }}"
             case "$CRON" in
-              "20 20 * * 1-5"|"20 21 * * 1-5") MODE="prelim" ;;
+              "25 20 * * 1-5"|"25 21 * * 1-5") MODE="prelim" ;;
               "30 1 * * 2-6"|"30 2 * * 2-6")   MODE="eod" ;;
-              "0 14 * * 0")                    MODE="weekly" ;;
+              "0 14 * * 0")                    MODE="weekly-refresh" ;;
               *)                               MODE="eod" ;;
             esac
             CHECK_FLAG="--check-schedule"
@@ -106,14 +99,14 @@ jobs:
           echo "mode=$MODE" >> "$GITHUB_OUTPUT"
           echo "check_flag=$CHECK_FLAG" >> "$GITHUB_OUTPUT"
 
-      - name: Restore persistent Parquet snapshot from GitHub Release (data-snapshot)
+      - name: Restore persistent Parquet snapshot from GitHub Release (data-latest)
         run: |
           mkdir -p data site
-          if gh release view data-snapshot >/dev/null 2>&1; then
-            gh release download data-snapshot --pattern "data-snapshot.tar.gz" --clobber || true
-            if [ -f data-snapshot.tar.gz ]; then
-              tar -xzf data-snapshot.tar.gz
-              rm -f data-snapshot.tar.gz
+          if gh release view data-latest >/dev/null 2>&1; then
+            gh release download data-latest --pattern "data-latest.tar.gz" --clobber || true
+            if [ -f data-latest.tar.gz ]; then
+              tar -xzf data-latest.tar.gz
+              rm -f data-latest.tar.gz
             fi
           fi
 
@@ -128,15 +121,8 @@ jobs:
             NOTIFY_FLAG="--notify"
           fi
 
-          if [ "$MODE" = "weekly" ]; then
-            python -m src.main --mode sync-meta
-            python -m src.main --mode reconcile-splits
-          elif [ "$MODE" = "backfill" ]; then
-            EXTRA=""
-            if [ -n "${{ inputs.backfill_start_date }}" ]; then
-              EXTRA="--start-date ${{ inputs.backfill_start_date }}"
-            fi
-            python -m src.main --mode backfill --days "${{ inputs.backfill_days }}" $EXTRA
+          if [ "$MODE" = "bootstrap" ]; then
+            python -m src.main --mode bootstrap --days "${{ inputs.bootstrap_days }}"
           elif [ "$MODE" = "prelim" ] || [ "$MODE" = "eod" ]; then
             python -m src.main --mode "$MODE" $CHECK_FLAG $NOTIFY_FLAG
           else
@@ -149,19 +135,19 @@ jobs:
             echo "has_site=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Persist Parquet snapshot back to GitHub Release (data-snapshot)
+      - name: Persist Parquet snapshot back to GitHub Release (data-latest)
         if: steps.resolve_mode.outputs.mode != 'demo'
         run: |
           if [ -d data ] && [ "$(ls -A data)" ]; then
-            tar -czf data-snapshot.tar.gz data/
-            if ! gh release view data-snapshot >/dev/null 2>&1; then
-              gh release create data-snapshot \
+            tar -czf data-latest.tar.gz data/
+            if ! gh release view data-latest >/dev/null 2>&1; then
+              gh release create data-latest \
                 --title "Market Monitor Parquet Data Snapshot" \
-                --notes "Automated Parquet/DuckDB state snapshot (no git history bloat)." \
+                --notes "Automated Parquet/DuckDB rolling data + point-in-time archive (zero git bloat)." \
                 --prerelease
             fi
-            gh release upload data-snapshot data-snapshot.tar.gz --clobber
-            rm -f data-snapshot.tar.gz
+            gh release upload data-latest data-latest.tar.gz --clobber
+            rm -f data-latest.tar.gz
           fi
 
       - name: Configure GitHub Pages

@@ -1,4 +1,4 @@
-"""Typed application settings loaded from environment variables and `.env`."""
+"""Typed application settings loaded from environment variables and `.env` (1-API-Key Stack)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
 class Settings(BaseSettings):
-    """Runtime settings for ingestion, analytics, rendering, and notifications."""
+    """Runtime settings for the streamlined $0/month, 1-API-key stack."""
 
     model_config = SettingsConfigDict(
         env_file=str(PROJECT_ROOT / ".env"),
@@ -21,27 +21,26 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    # Alpaca Market Data API
+    # 1. Alpaca Market Data API (the ONLY API key required; free paper-trading keys work)
     alpaca_api_key: str = ""
     alpaca_secret_key: str = ""
-    alpaca_feed: Literal["delayed_sip", "sip", "iex"] = "delayed_sip"
+    # Uses `sip` with mandatory `end <= now_utc - 16m` clamping, auto-falling back to
+    # `delayed_sip` if Alpaca ever returns 403 on a Free Basic account.
+    alpaca_feed: Literal["sip", "delayed_sip", "iex"] = "sip"
     alpaca_data_base_url: str = "https://data.alpaca.markets"
     alpaca_rate_limit_per_min: int = Field(default=180, ge=1, le=200)
     alpaca_batch_size_daily: int = Field(default=100, ge=1, le=200)
     alpaca_batch_size_backfill: int = Field(default=25, ge=1, le=100)
 
-    # Massive.com (formerly Polygon.io) Reference Data
-    massive_api_key: str = ""
-    massive_base_url: str = "https://api.massive.com"
-    massive_rate_limit_per_min: int = Field(default=5, ge=1, le=100)
+    # 2. Keyless Nasdaq Trader Symbol Directories
+    nasdaq_listed_url: str = "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt"
+    other_listed_url: str = "https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt"
 
-    # SEC EDGAR (User-Agent with contact email is mandatory per SEC policy)
+    # 3. Keyless SEC EDGAR (custom User-Agent with contact email is required by SEC policy)
     sec_user_agent: str = "USMarketMonitor contact@example.com"
     sec_rate_limit_per_sec: float = Field(default=8.0, gt=0.0, le=10.0)
 
-    # FRED (S&P 500 official close; falls back to public CSV if API key omitted)
-    fred_api_key: str = ""
-    fred_base_url: str = "https://api.stlouisfed.org/fred"
+    # 4. Keyless S&P 500 Public CSV Fallback (paired with yfinance ^GSPC & SPY proxy)
     fred_csv_url: str = "https://fred.stlouisfed.org/graph/fredgraph.csv?id=SP500"
 
     # Optional Notifications
@@ -54,8 +53,9 @@ class Settings(BaseSettings):
     data_dir: Path = PROJECT_ROOT / "data"
     site_dir: Path = PROJECT_ROOT / "site"
     sic_map_path: Path = PROJECT_ROOT / "config" / "sic_industry_map.csv"
+    ticker_overrides_path: Path = PROJECT_ROOT / "config" / "ticker_industry_overrides.csv"
 
-    # Analytics & Health Guards
+    # Analytics, Bootstrap & Health Guards
     min_price: float = 5.0
     min_breadth_volume: int = 300_000
     min_momentum_dollar_volume: float = 5_000_000.0
@@ -63,12 +63,14 @@ class Settings(BaseSettings):
     pulse_return_threshold: float = 0.04
     min_industry_base: int = 20
     min_breadth_universe_size: int = 1500
-    reconcile_split_calendar_days: int = 150  # Covers > 84 trading days for Δlift
+    bootstrap_trading_days: int = 200  # Gives full 6-month (126d+) Section 3 chart on Day 1
+    weekly_refresh_trading_days: int = 140  # Safely covers 84d Δlift lookback against split drift
+    min_empirical_mli_days: int = 500  # Switch from 10y reference bands once 500+ PIT days exist
 
-    # Major US exchanges covered by consolidated SIP (excludes OTC)
-    major_us_exchanges: tuple[str, ...] = ("XNYS", "XNAS", "XASE", "ARCX", "BATS")
+    # Major US exchanges covered by consolidated SIP
+    major_us_exchanges: tuple[str, ...] = ("XNYS", "XNAS", "XASE", "ARCX", "BATS", "IEXG")
 
-    @field_validator("data_dir", "site_dir", "sic_map_path", mode="before")
+    @field_validator("data_dir", "site_dir", "sic_map_path", "ticker_overrides_path", mode="before")
     @classmethod
     def _resolve_path(cls, value: str | Path) -> Path:
         p = Path(value)
@@ -99,6 +101,10 @@ class Settings(BaseSettings):
     @property
     def daily_breadth_path(self) -> Path:
         return self.outputs_dir / "daily_breadth.parquet"
+
+    @property
+    def daily_breadth_csv_path(self) -> Path:
+        return self.outputs_dir / "daily_breadth.csv"
 
     @property
     def industry_daily_path(self) -> Path:

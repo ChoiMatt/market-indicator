@@ -1,9 +1,8 @@
-"""Unit tests for SIC mapper, mocked API clients (Alpaca, Massive, EDGAR, FRED), storage, and calendar."""
+"""Unit tests for SIC mapper, Nasdaq Trader directory, EDGAR + overrides, Alpaca, SP500 cascade, storage, and calendar."""
 
 from __future__ import annotations
 
 import datetime as dt
-import json
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -14,14 +13,14 @@ from config.settings import PROJECT_ROOT, Settings
 from src.ingest.alpaca_client import AlpacaBarsClient
 from src.ingest.calendar_utils import is_trading_day, is_within_et_window
 from src.ingest.edgar_client import SecEdgarClient
-from src.ingest.fred_client import FredSp500Client
-from src.ingest.massive_ref import MassiveReferenceClient
+from src.ingest.nasdaq_dir import NasdaqDirectoryClient
 from src.ingest.rate_limit import TokenBucketRateLimiter
 from src.ingest.sic_mapper import (
     SicIndustryMapper,
     edgar_ticker_candidates,
     normalize_ticker_canonical,
 )
+from src.ingest.sp500_client import SP500_SCHEMA, Sp500Client
 from src.ingest.storage import query_bars_duckdb, upsert_bars_partitioned
 
 
@@ -49,41 +48,53 @@ def test_sic_mapper_precedence_and_coverage() -> None:
     assert "BRK-B" in edgar_ticker_candidates("BRK.B")
 
 
-def test_massive_reference_separate_type_passes_and_otc_filter() -> None:
-    seen_types: list[str] = []
+def test_nasdaq_directory_filtering_cqs_symbols_cefs_reits_and_adrs() -> None:
+    nasdaq_txt = "\n".join(
+        [
+            "Symbol|Security Name|Market Category|Test Issue|Financial Status|Round Lot Size|ETF|NextShares",
+            "AAPL|Apple Inc. - Common Stock|Q|N|N|100|N|N",
+            "GOOGL|Alphabet Inc. - Class A Common Stock|Q|N|N|100|N|N",
+            "QQQ|Invesco QQQ Trust, Series 1|G|N|N|100|Y|N",
+            "SPACW|Example Acquisition Corp. - Warrant|S|N|N|100|N|N",
+            "TESTX|Nasdaq Test Issue|Q|Y|N|100|N|N",
+            "ASML|ASML Holding N.V. - New York Registry Shares|Q|N|N|100|N|N",
+            "File Creation Time: 1207202606:00|||||||",
+        ]
+    )
+    other_txt = "\n".join(
+        [
+            "ACT Symbol|Security Name|Exchange|CQS Symbol|ETF|Round Lot Size|Test Issue|NASDAQ Symbol",
+            "BRK B|Berkshire Hathaway Inc. Class B Common Stock|N|BRK.B|N|100|N|BRK-B",
+            "O|Realty Income Corporation Real Estate Investment Trust Common Stock|N|O|N|100|N|O",
+            "TSM|Taiwan Semiconductor Manufacturing Company Ltd. American Depositary Shares|N|TSM|N|100|N|TSM",
+            "BAC$P|Bank of America Corporation Depositary Shares Preferred Series P|N|BACpP|N|100|N|BAC-P",
+            "PTY|PIMCO Corporate & Income Opportunity Fund|N|PTY|N|100|N|PTY",
+            "TBB|AT&T Inc. 5.35% Global Notes due 2066|N|TBB|N|100|N|TBB",
+            "SPY|SPDR S&P 500 ETF Trust|P|SPY|Y|100|N|SPY",
+            "XYZ+|Example Corp Warrants|N|XYZ.WS|N|100|N|XYZ+",
+            "File Creation Time: 1207202606:00|||||||",
+        ]
+    )
 
     def handler(request: httpx.Request) -> httpx.Response:
-        sec_type = request.url.params.get("type", "")
-        seen_types.append(sec_type)
-        if sec_type == "CS":
-            return httpx.Response(
-                200,
-                json={
-                    "results": [
-                        {"ticker": "AAPL", "name": "Apple Inc.", "type": "CS", "primary_exchange": "XNAS", "cik": "0000320193", "active": True},
-                        {"ticker": "OTC1", "name": "Pink Sheet Co", "type": "CS", "primary_exchange": "OTCM", "cik": None, "active": True},
-                    ]
-                },
-            )
-        return httpx.Response(
-            200,
-            json={
-                "results": [
-                    {"ticker": "TSM", "name": "TSMC ADR", "type": "ADRC", "primary_exchange": "XNYS", "cik": "0001046179", "active": True},
-                ]
-            },
-        )
+        if request.url.path.endswith("nasdaqlisted.txt"):
+            return httpx.Response(200, text=nasdaq_txt)
+        return httpx.Response(200, text=other_txt)
 
-    settings = Settings(massive_api_key="test-key")
     client = httpx.Client(transport=httpx.MockTransport(handler))
-    with MassiveReferenceClient(settings, http_client=client, limiter=_fast_limiter()) as mclient:
-        df = mclient.fetch_us_equity_universe()
+    with NasdaqDirectoryClient(Settings(), http_client=client, limiter=_fast_limiter()) as nclient:
+        df = nclient.fetch_us_equity_universe()
 
-    assert seen_types == ["CS", "ADRC"]
-    assert df["symbol"].to_list() == ["AAPL", "TSM"]  # OTC1 excluded
+    rows = {r["symbol"]: r for r in df.to_dicts()}
+    # Valid common stocks, 5-letter common stock GOOGL, dot-normalized BRK.B, REIT O, and ADRs TSM/ASML must pass
+    assert set(rows.keys()) == {"AAPL", "ASML", "BRK.B", "GOOGL", "O", "TSM"}
+    assert rows["TSM"]["type"] == "ADRC"
+    assert rows["ASML"]["type"] == "ADRC"
+    assert rows["BRK.B"]["primary_exchange"] == "XNYS"
+    assert rows["O"]["type"] == "CS"
 
 
-def test_edgar_client_ticker_normalization_and_cache(tmp_path: Path) -> None:
+def test_edgar_client_ticker_normalization_cache_and_overrides(tmp_path: Path) -> None:
     submission_calls: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -105,36 +116,50 @@ def test_edgar_client_ticker_normalization_and_cache(tmp_path: Path) -> None:
     mapper = SicIndustryMapper.from_csv(PROJECT_ROOT / "config" / "sic_industry_map.csv")
     tickers = pl.DataFrame(
         {
-            "symbol": ["AAPL", "BRK.B"],
-            "name": ["Apple", "Berkshire"],
-            "type": ["CS", "CS"],
-            "primary_exchange": ["XNAS", "XNYS"],
-            "cik": ["0000320193", None],  # BRK.B must resolve via BRK-B variant in EDGAR
-            "active": [True, True],
+            "symbol": ["AAPL", "BRK.B", "TSM"],
+            "name": ["Apple", "Berkshire", "TSMC ADR"],
+            "type": ["CS", "CS", "ADRC"],
+            "primary_exchange": ["XNAS", "XNYS", "XNYS"],
+            "cik": ["0000320193", None, None],  # BRK.B via BRK-B in EDGAR; TSM via ticker_industry_overrides.csv
+            "active": [True, True, True],
         }
     )
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
     with SecEdgarClient(settings, http_client=client, limiter=_fast_limiter()) as eclient:
-        enriched_1 = eclient.enrich_tickers_with_sic(tickers, mapper, cache_path=settings.cik_sic_cache_path)
+        enriched_1 = eclient.enrich_tickers_with_sic(
+            tickers,
+            mapper,
+            cache_path=settings.cik_sic_cache_path,
+            overrides_path=PROJECT_ROOT / "config" / "ticker_industry_overrides.csv",
+        )
         assert len(submission_calls) == 2
         # Second run must hit cache -> ZERO new submission HTTP calls
-        enriched_2 = eclient.enrich_tickers_with_sic(tickers, mapper, cache_path=settings.cik_sic_cache_path)
+        enriched_2 = eclient.enrich_tickers_with_sic(
+            tickers,
+            mapper,
+            cache_path=settings.cik_sic_cache_path,
+            overrides_path=PROJECT_ROOT / "config" / "ticker_industry_overrides.csv",
+        )
         assert len(submission_calls) == 2
 
     rows = {r["symbol"]: r for r in enriched_2.to_dicts()}
     assert rows["BRK.B"]["cik"] == "0001067983"
     assert rows["BRK.B"]["industry"] == "Insurance"
     assert rows["AAPL"]["industry"] == "Computer & Hardware"
-    assert enriched_1.height == 2
+    assert rows["TSM"]["industry"] == "Semiconductors"
+    assert enriched_1.height == 3
 
 
-def test_alpaca_client_delayed_sip_clamping_and_pagination() -> None:
+def test_alpaca_client_end_clamping_pagination_and_403_fallback() -> None:
     captured_params: list[dict[str, str]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         params = dict(request.url.params)
         captured_params.append(params)
+        # Simulate Free Basic returning 403 on `feed=sip` -> client must auto-retry with `delayed_sip`
+        if params.get("feed") == "sip":
+            return httpx.Response(403, json={"message": "subscription does not permit querying recent SIP data"})
         if params.get("page_token") is None:
             return httpx.Response(
                 200,
@@ -155,7 +180,7 @@ def test_alpaca_client_delayed_sip_clamping_and_pagination() -> None:
             },
         )
 
-    settings = Settings(alpaca_api_key="k", alpaca_secret_key="s", alpaca_feed="delayed_sip")
+    settings = Settings(alpaca_api_key="k", alpaca_secret_key="s", alpaca_feed="sip")
     client = httpx.Client(transport=httpx.MockTransport(handler))
     now_utc = dt.datetime(2026, 11, 20, 21, 20, 0, tzinfo=dt.timezone.utc)  # 16:20 EST
 
@@ -168,42 +193,46 @@ def test_alpaca_client_delayed_sip_clamping_and_pagination() -> None:
             now_utc=now_utc,
         )
 
-    assert len(captured_params) == 2
-    assert captured_params[0]["feed"] == "delayed_sip"
+    assert [p["feed"] for p in captured_params] == ["sip", "delayed_sip", "delayed_sip"]
     assert captured_params[0]["adjustment"] == "split"
     # End timestamp must be clamped to <= 21:04:00Z (now - 16 min)
     assert captured_params[0]["end"] == "2026-11-20T21:04:00Z"
     assert set(df["symbol"].to_list()) == {"AAPL", "SPY"}
 
 
-def test_fred_client_api_and_csv_fallback() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if "observations" in request.url.path:
-            return httpx.Response(
-                200,
-                json={
-                    "observations": [
-                        {"date": "2026-11-19", "value": "5900.25"},
-                        {"date": "2026-11-20", "value": "."},
-                        {"date": "2026-11-21", "value": "5925.50"},
-                    ]
-                },
-            )
+def test_sp500_cascade_merges_yfinance_same_day_with_authoritative_fred_csv() -> None:
+    def fred_handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200,
             text="observation_date,SP500\n2026-11-19,5900.25\n2026-11-20,.\n2026-11-21,5925.50\n",
         )
 
-    client = httpx.Client(transport=httpx.MockTransport(handler))
-    with FredSp500Client(Settings(fred_api_key="abc"), http_client=client, limiter=_fast_limiter()) as f_api:
-        df_api = f_api.fetch_sp500(dt.date(2026, 11, 19), dt.date(2026, 11, 21))
-    assert df_api["close"].to_list() == [5900.25, 5925.5]
-    assert df_api["source"].to_list() == ["fred_api", "fred_api"]
+    def mock_yf(start: dt.date, end: dt.date) -> pl.DataFrame:
+        return pl.DataFrame(
+            {
+                "date": [dt.date(2026, 11, 21), dt.date(2026, 11, 24)],
+                "close": [5925.48, 5960.10],  # 11-21 overridden by official FRED; 11-24 kept as fresh same-day
+                "source": ["yfinance_gspc", "yfinance_gspc"],
+            },
+            schema=SP500_SCHEMA,
+        )
 
-    with FredSp500Client(Settings(fred_api_key=""), http_client=client, limiter=_fast_limiter()) as f_csv:
-        df_csv = f_csv.fetch_sp500(dt.date(2026, 11, 19), dt.date(2026, 11, 21))
-    assert df_csv["close"].to_list() == [5900.25, 5925.5]
-    assert df_csv["source"].to_list() == ["fred_csv", "fred_csv"]
+    client = httpx.Client(transport=httpx.MockTransport(fred_handler))
+    with Sp500Client(Settings(), http_client=client, limiter=_fast_limiter(), yfinance_fetcher=mock_yf) as sp:
+        df = sp.fetch_sp500(dt.date(2026, 11, 19), dt.date(2026, 11, 24))
+
+    rows = {r["date"]: (r["close"], r["source"]) for r in df.to_dicts()}
+    assert rows[dt.date(2026, 11, 19)] == (5900.25, "fred_csv")
+    assert rows[dt.date(2026, 11, 21)] == (5925.50, "fred_csv")  # FRED preferred over yfinance
+    assert rows[dt.date(2026, 11, 24)] == (5960.10, "yfinance_gspc")  # Same-day preserved
+
+    # Simulate Yahoo 429 block in GitHub Actions -> must seamlessly fall back to keyless FRED CSV
+    def blocked_yf(start: dt.date, end: dt.date) -> pl.DataFrame:
+        raise RuntimeError("429 Too Many Requests")
+
+    with Sp500Client(Settings(), http_client=client, limiter=_fast_limiter(), yfinance_fetcher=blocked_yf) as sp2:
+        df2 = sp2.fetch_sp500(dt.date(2026, 11, 19), dt.date(2026, 11, 24))
+    assert df2["close"].to_list() == [5900.25, 5925.50]
 
 
 def test_partitioned_parquet_upsert_and_duckdb_query(tmp_path: Path) -> None:
@@ -227,7 +256,6 @@ def test_partitioned_parquet_upsert_and_duckdb_query(tmp_path: Path) -> None:
     assert (bars_dir / "year=2025" / "bars.parquet").exists()
     assert (bars_dir / "year=2026" / "bars.parquet").exists()
 
-    # Overwrite 2026-01-02 close via upsert -> no duplicate row
     df2 = df1.filter(pl.col("date") == dt.date(2026, 1, 2)).with_columns(pl.lit(206.5).alias("close"))
     upsert_bars_partitioned(df2, bars_dir)
 
@@ -237,7 +265,6 @@ def test_partitioned_parquet_upsert_and_duckdb_query(tmp_path: Path) -> None:
 
 
 def test_calendar_holidays_and_dst_schedule_window() -> None:
-    # Christmas 2026 is a Friday (NYSE closed); Dec 24 is a Thursday (NYSE open)
     assert is_trading_day(dt.date(2026, 12, 25)) is False
     assert is_trading_day(dt.date(2026, 12, 24)) is True
 

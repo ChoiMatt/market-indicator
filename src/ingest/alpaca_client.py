@@ -67,6 +67,7 @@ class AlpacaBarsClient:
             settings.alpaca_rate_limit_per_min,
             burst=10.0,
         )
+        self._resolved_feed: str | None = None
 
     def close(self) -> None:
         if self._owns_client:
@@ -117,8 +118,12 @@ class AlpacaBarsClient:
         feed: str | None = None,
         now_utc: dt.datetime | None = None,
     ) -> list[dict[str, Any]]:
-        """Fetch daily bars for one symbol batch, exhausting `next_page_token`."""
-        effective_feed = feed or self._settings.alpaca_feed
+        """Fetch daily bars for one symbol batch, exhausting `next_page_token`.
+
+        Automatically falls back from `sip` -> `delayed_sip` if Alpaca returns
+        403 Forbidden on a Free Basic account.
+        """
+        effective_feed = feed or self._resolved_feed or self._settings.alpaca_feed
         url = f"{self._settings.alpaca_data_base_url.rstrip('/')}/v2/stocks/bars"
         start_iso = f"{start_date.isoformat()}T00:00:00Z"
         end_iso = self._safe_end_iso(end_date, feed=effective_feed, now_utc=now_utc)
@@ -148,14 +153,33 @@ class AlpacaBarsClient:
             if page_token is not None:
                 params["page_token"] = page_token
 
-            resp = request_with_retry(
-                self._client,
-                "GET",
-                url,
-                headers=self._headers(),
-                params=params,
-                limiter=self._limiter,
-            )
+            try:
+                resp = request_with_retry(
+                    self._client,
+                    "GET",
+                    url,
+                    headers=self._headers(),
+                    params=params,
+                    limiter=self._limiter,
+                )
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 403 and effective_feed == "sip":
+                    logger.warning(
+                        "Alpaca returned 403 on feed=sip; switching automatically to feed=delayed_sip."
+                    )
+                    effective_feed = "delayed_sip"
+                    self._resolved_feed = "delayed_sip"
+                    params["feed"] = effective_feed
+                    resp = request_with_retry(
+                        self._client,
+                        "GET",
+                        url,
+                        headers=self._headers(),
+                        params=params,
+                        limiter=self._limiter,
+                    )
+                else:
+                    raise
             payload = resp.json()
             bars_by_symbol: dict[str, list[dict[str, Any]]] = payload.get("bars") or {}
 

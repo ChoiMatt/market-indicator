@@ -27,6 +27,7 @@ def test_end_to_end_demo_pipeline_and_html_dashboard(tmp_path: Path) -> None:
     )
 
     assert report_path.exists()
+    assert (settings.daily_breadth_csv_path).exists()
     assert (settings.site_dir / "index.html").exists()
     assert (settings.site_dir / "summary.json").exists()
     assert (settings.site_dir / "history.json").exists()

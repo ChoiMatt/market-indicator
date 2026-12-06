@@ -11,7 +11,7 @@ import duckdb
 import polars as pl
 
 from src.ingest.alpaca_client import BARS_SCHEMA
-from src.ingest.fred_client import SP500_SCHEMA
+from src.ingest.sp500_client import SP500_SCHEMA
 
 logger = logging.getLogger(__name__)
 

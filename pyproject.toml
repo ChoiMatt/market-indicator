@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "us-market-monitor"
-version = "0.1.0"
-description = "Free-tier ($0/mo) US Stock Market Breadth & Industry Momentum Monitor"
+version = "0.2.0"
+description = "Streamlined $0/mo (1-API-Key) US Stock Market Breadth & Industry Momentum Monitor"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -20,6 +20,7 @@ dependencies = [
     "pydantic>=2.7.0",
     "pydantic-settings>=2.3.0",
     "tzdata>=2024.1",
+    "yfinance>=0.2.50",
 ]
 
 [project.optional-dependencies]

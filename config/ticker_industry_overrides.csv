@@ -1,0 +1,43 @@
+symbol,industry,sector,reason
+# Manual industry overrides for major foreign ADRs, newly listed IPOs, or known SIC quirks.
+# Applied after SEC EDGAR SIC mapping so explicit overrides always win.
+TSM,Semiconductors,Technology,Taiwan ADR (20-F filer)
+ASML,Semiconductors,Technology,Netherlands ADR
+ARM,Semiconductors,Technology,UK ADR
+NVO,Biotech & Pharma,Health Care,Denmark ADR
+AZN,Biotech & Pharma,Health Care,UK ADR
+SNY,Biotech & Pharma,Health Care,France ADR
+NVS,Biotech & Pharma,Health Care,Switzerland ADR
+GSK,Biotech & Pharma,Health Care,UK ADR
+SAP,Software & Cloud,Technology,Germany ADR
+SHOP,Software & Cloud,Technology,Canada dual-listed
+PLTR,Software & Cloud,Technology,Enterprise software
+SPOT,Media & Entertainment,Communication Services,Luxembourg FPI
+BABA,E-Commerce & Internet Media,Consumer Discretionary,Cayman ADR
+PDD,E-Commerce & Internet Media,Consumer Discretionary,Cayman ADR
+JD,E-Commerce & Internet Media,Consumer Discretionary,Cayman ADR
+MELI,E-Commerce & Internet Media,Consumer Discretionary,LatAm e-commerce
+SE,E-Commerce & Internet Media,Communication Services,Singapore ADR
+NU,Regional & Commercial Banks,Financials,Cayman fintech bank
+COIN,Crypto & Specialty Finance,Financials,Crypto exchange
+HOOD,Crypto & Specialty Finance,Financials,Retail brokerage / crypto
+MSTR,Crypto & Specialty Finance,Financials,Bitcoin treasury / software
+LIN,Chemicals & Specialty Materials,Materials,Ireland-domiciled industrial gases
+ACN,IT Services & Consulting,Technology,Ireland-domiciled IT consulting
+ETN,Electrical Equipment & Power,Industrials,Ireland-domiciled power mgmt
+TT,Electrical Equipment & Power,Industrials,Ireland-domiciled HVAC/power
+CRH,Building Products & Materials,Industrials,Ireland-domiciled building materials
+FERG,Building Products & Materials,Industrials,UK/US plumbing distribution
+SHEL,Refining & Integrated Energy,Energy,UK integrated energy ADR
+TTE,Refining & Integrated Energy,Energy,France integrated energy ADR
+BP,Refining & Integrated Energy,Energy,UK integrated energy ADR
+EQNR,Refining & Integrated Energy,Energy,Norway energy ADR
+BHP,Metals & Mining,Materials,Australia mining ADR
+RIO,Metals & Mining,Materials,UK/Australia mining ADR
+VALE,Metals & Mining,Materials,Brazil mining ADR
+TM,Automobiles & EVs,Consumer Discretionary,Japan auto ADR
+HMC,Automobiles & EVs,Consumer Discretionary,Japan auto ADR
+RACE,Automobiles & EVs,Consumer Discretionary,Netherlands luxury auto
+UL,Household & Personal Products,Consumer Staples,UK consumer staples ADR
+BUD,Beverages & Tobacco,Consumer Staples,Belgium brewer ADR
+DEO,Beverages & Tobacco,Consumer Staples,UK spirits ADR

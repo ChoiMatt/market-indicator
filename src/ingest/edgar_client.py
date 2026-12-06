@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import datetime as dt
 import logging
 from pathlib import Path
@@ -139,18 +140,35 @@ class SecEdgarClient:
         df.unique(subset=["cik"], keep="last").sort("cik").write_parquet(tmp_path)
         tmp_path.replace(cache_path)
 
+    @staticmethod
+    def load_ticker_overrides(overrides_path: Path | None) -> dict[str, tuple[str, str]]:
+        """Load manual `symbol -> (industry, sector)` patches from CSV."""
+        if overrides_path is None or not overrides_path.exists():
+            return {}
+        overrides: dict[str, tuple[str, str]] = {}
+        with overrides_path.open("r", encoding="utf-8", newline="") as fh:
+            filtered_lines = [
+                line for line in fh if line.strip() and not line.lstrip().startswith("#")
+            ]
+        reader = csv.DictReader(filtered_lines)
+        for row in reader:
+            sym = normalize_ticker_canonical(row["symbol"])
+            overrides[sym] = (row["industry"].strip(), row["sector"].strip())
+        return overrides
+
     def enrich_tickers_with_sic(
         self,
         tickers_df: pl.DataFrame,
         mapper: SicIndustryMapper,
         *,
         cache_path: Path | None = None,
-        massive_fallback: Any | None = None,
-        max_massive_fallback: int = 25,
+        overrides_path: Path | None = None,
         checkpoint_every: int = 200,
     ) -> pl.DataFrame:
         """Populate `cik`, `sic_code`, `sic_description`, `industry`, and `sector`."""
         effective_cache_path = cache_path or self._settings.cik_sic_cache_path
+        effective_overrides_path = overrides_path if overrides_path is not None else self._settings.ticker_overrides_path
+        overrides = self.load_ticker_overrides(effective_overrides_path)
         cache_df = self.load_cache(effective_cache_path)
         cached_map: dict[str, dict[str, Any]] = {
             row["cik"]: row for row in cache_df.to_dicts()
@@ -193,10 +211,10 @@ class SecEdgarClient:
             updated_df = pl.DataFrame(list(cached_map.values()), schema=CACHE_SCHEMA)
             self.save_cache(updated_df, effective_cache_path)
 
-        # Step 3: Assemble enriched rows with optional bounded Massive fallback for non-SEC ADRs
-        massive_used = 0
+        # Step 3: Assemble enriched rows and apply explicit ticker overrides
         now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
         enriched: list[dict[str, Any]] = []
+        override_hits = 0
         for row in rows:
             cik = row.get("cik")
             sic_code: str | None = None
@@ -205,17 +223,16 @@ class SecEdgarClient:
                 sic_code = cached_map[cik].get("sic_code")
                 sic_desc = cached_map[cik].get("sic_description")
 
-            if sic_code is None and massive_fallback is not None and massive_used < max_massive_fallback:
-                fb_sic, fb_desc = massive_fallback.fetch_ticker_sic_fallback(row["symbol"])
-                massive_used += 1
-                if fb_sic:
-                    sic_code = fb_sic
-                    sic_desc = fb_desc
+            canonical_sym = normalize_ticker_canonical(row["symbol"])
+            if canonical_sym in overrides:
+                industry, sector = overrides[canonical_sym]
+                override_hits += 1
+            else:
+                industry, sector = mapper.lookup(sic_code)
 
-            industry, sector = mapper.lookup(sic_code)
             enriched.append(
                 {
-                    "symbol": row["symbol"],
+                    "symbol": canonical_sym,
                     "name": row.get("name") or "",
                     "type": row.get("type") or "CS",
                     "primary_exchange": row.get("primary_exchange") or "",
@@ -246,8 +263,9 @@ class SecEdgarClient:
         unclassified = result.filter(pl.col("industry") == "Unclassified").height
         pct_unc = (unclassified / result.height * 100.0) if result.height else 0.0
         logger.info(
-            "Enriched %d tickers with SIC->Industry (unclassified=%d / %.2f%%).",
+            "Enriched %d tickers with SIC->Industry (%d overrides applied, unclassified=%d / %.2f%%).",
             result.height,
+            override_hits,
             unclassified,
             pct_unc,
         )

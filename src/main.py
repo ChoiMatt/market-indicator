@@ -1,4 +1,4 @@
-"""CLI entrypoint for the US Stock Market Breadth & Industry Momentum Monitor."""
+"""CLI entrypoint for the US Stock Market Breadth & Industry Momentum Monitor (1-API-Key Stack)."""
 
 from __future__ import annotations
 
@@ -22,14 +22,13 @@ from src.ingest.backfill import (
     fetch_daily_update,
     reconcile_splits,
     run_backfill,
+    run_weekly_refresh,
     sync_metadata,
 )
 from src.ingest.calendar_utils import (
     is_trading_day,
     is_within_et_window,
-    latest_trading_day,
     now_et,
-    shift_trading_days,
 )
 from src.ingest.demo_data import generate_demo_dataset
 from src.ingest.storage import query_bars_duckdb, upsert_daily_output
@@ -74,16 +73,18 @@ def run_analytics_and_render(
 ) -> Path:
     """Compute breadth + industry analytics from local Parquet/DuckDB and publish HTML dashboard."""
     if not settings.tickers_path.exists():
-        raise FileNotFoundError(f"Missing {settings.tickers_path}. Run `--mode sync-meta` or `--mode demo`.")
+        raise FileNotFoundError(
+            f"Missing {settings.tickers_path}. Run `--mode bootstrap` or `--mode demo`."
+        )
 
     tickers_df = pl.read_parquet(settings.tickers_path)
     sp500_df = pl.read_parquet(settings.sp500_path) if settings.sp500_path.exists() else None
 
-    # Query bars via DuckDB; for daily runs pull enough lookback for EMA50 + 84d lag + 6m chart
-    # (or all bars if dataset is modest / rendering full history).
     all_bars = query_bars_duckdb(settings.bars_dir, end_date=target_date)
     if all_bars.is_empty():
-        raise RuntimeError(f"No bars found under {settings.bars_dir}. Run `--mode backfill` or `--mode demo`.")
+        raise RuntimeError(
+            f"No bars found under {settings.bars_dir}. Run `--mode bootstrap` or `--mode demo`."
+        )
 
     features_df = compute_stock_features(all_bars)
     daily_breadth_new = compute_daily_breadth(
@@ -100,13 +101,15 @@ def run_analytics_and_render(
     as_of = target_date or daily_breadth_new["date"].max()
     assert isinstance(as_of, dt.date)
 
-    # Merge into persistent historical output so long-term percentile bands accumulate cleanly
+    # Append-only point-in-time archive (Parquet + compact CSV)
     daily_breadth_full = upsert_daily_output(
         daily_breadth_new,
         settings.daily_breadth_path,
         key_cols=["date"],
         sort_cols=["date"],
     )
+    settings.daily_breadth_csv_path.parent.mkdir(parents=True, exist_ok=True)
+    daily_breadth_full.write_csv(settings.daily_breadth_csv_path)
 
     if not skip_health_guard:
         validate_health_guards(
@@ -115,9 +118,11 @@ def run_analytics_and_render(
             min_breadth_universe_size=settings.min_breadth_universe_size,
         )
 
-    bands = compute_mli_percentile_bands(daily_breadth_full)
+    bands = compute_mli_percentile_bands(
+        daily_breadth_full,
+        min_empirical_days=settings.min_empirical_mli_days,
+    )
 
-    # Compute industry history across recent sessions so significance streaks are accurate
     available_dates = (
         daily_breadth_new.filter(pl.col("date") <= as_of)["date"].sort().to_list()
     )
@@ -159,12 +164,22 @@ def run_analytics_and_render(
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="market-monitor",
-        description="US Stock Market Breadth & Industry Momentum Monitor ($0/mo Free Stack)",
+        description="US Stock Market Breadth & Industry Momentum Monitor ($0/mo, 1-API-Key Stack)",
     )
     parser.add_argument(
         "--mode",
         required=True,
-        choices=["prelim", "eod", "sync-meta", "backfill", "reconcile-splits", "render", "demo"],
+        choices=[
+            "prelim",
+            "eod",
+            "bootstrap",
+            "weekly-refresh",
+            "sync-meta",
+            "backfill",
+            "reconcile-splits",
+            "render",
+            "demo",
+        ],
         help="Pipeline mode to execute.",
     )
     parser.add_argument(
@@ -176,24 +191,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--days",
         type=int,
-        default=120,
-        help="Trading days to backfill in `--mode backfill` (default: 120).",
+        default=None,
+        help="Trading days for `--mode bootstrap` / `backfill` (default: 200).",
     )
     parser.add_argument(
         "--start-date",
         type=dt.date.fromisoformat,
         default=None,
-        help="Explicit backfill start date (e.g., 2016-01-01 for full 10-year backfill).",
-    )
-    parser.add_argument(
-        "--include-delisted",
-        action="store_true",
-        help="Include delisted CS/ADRC tickers during `--mode sync-meta` (reduces backfill survivorship bias).",
+        help="Optional explicit start date for `--mode bootstrap` / `backfill`.",
     )
     parser.add_argument(
         "--include-raw-filters",
         action="store_true",
-        help="Fetch raw unadjusted close/volume alongside split-adjusted bars during backfill.",
+        help="Fetch raw unadjusted close/volume alongside split-adjusted bars during bootstrap.",
     )
     parser.add_argument(
         "--check-schedule",
@@ -227,10 +237,11 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
     if args.mode == "sync-meta":
-        sync_metadata(settings, include_delisted=args.include_delisted)
+        sync_metadata(settings)
         return 0
 
-    if args.mode == "backfill":
+    if args.mode in ("bootstrap", "backfill"):
+        sync_metadata(settings)
         run_backfill(
             settings,
             trading_days=args.days,
@@ -242,10 +253,14 @@ def main(argv: list[str] | None = None) -> int:
             settings,
             target_date=args.date,
             is_prelim=False,
-            run_mode="backfill",
+            run_mode="bootstrap",
             skip_health_guard=args.skip_health_guard,
             notify=args.notify,
         )
+        return 0
+
+    if args.mode == "weekly-refresh":
+        run_weekly_refresh(settings, as_of=args.date)
         return 0
 
     if args.mode == "reconcile-splits":
@@ -253,7 +268,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.mode == "prelim":
-        as_of = fetch_daily_update(settings, target_date=args.date, fetch_fred=False)
+        as_of = fetch_daily_update(settings, target_date=args.date, use_fred_csv=True)
         run_analytics_and_render(
             settings,
             target_date=as_of,
@@ -265,7 +280,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.mode == "eod":
-        as_of = fetch_daily_update(settings, target_date=args.date, fetch_fred=True)
+        as_of = fetch_daily_update(settings, target_date=args.date, use_fred_csv=True)
         run_analytics_and_render(
             settings,
             target_date=as_of,
