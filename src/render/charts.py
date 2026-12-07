@@ -101,7 +101,7 @@ def build_pulse_chart_html(
             gridcolor="rgba(148,163,184,0.22)",
             zeroline=False,
         ),
-        "xaxis": dict(gridcolor="rgba(148,163,184,0.12)", type="category", nticks=10),
+        "xaxis": dict(gridcolor="rgba(148,163,184,0.12)", type="category", nticks=6),
         "legend": dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
     }
     fig.update_layout(**layout)
@@ -263,15 +263,11 @@ def build_rotation_scatter_html(snapshot: IndustrySnapshot) -> str:
     fig.add_hline(y=0.0, line_color="#64748b", line_dash="dash", line_width=1.0)
     fig.add_vline(x=0.0, line_color="#64748b", line_dash="dash", line_width=1.0)
 
-    r_text = f"r = {snapshot.correlation_r:+.2f}" if snapshot.correlation_r is not None else "r = N/A"
     layout = {
         **_BASE_LAYOUT,
+        "margin": dict(l=48, r=24, t=44, b=44),
         "hovermode": "closest",
         "height": 430,
-        "title": dict(
-            text=f"Relative Share Shift (Δlift) vs. Absolute Speed (pace)  |  {r_text}",
-            font=dict(size=13),
-        ),
         "xaxis": dict(
             title="pace = 21d Median − (63d Median / 3)  [%]",
             ticksuffix="%",
@@ -283,7 +279,7 @@ def build_rotation_scatter_html(snapshot: IndustrySnapshot) -> str:
             gridcolor="rgba(148,163,184,0.20)",
             zeroline=False,
         ),
-        "legend": dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
+        "legend": dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0),
     }
     fig.update_layout(**layout)
     return fig.to_html(

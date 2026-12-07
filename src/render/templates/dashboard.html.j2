@@ -196,8 +196,13 @@
     .pill-fading { background: var(--red-bg); color: var(--red-dark); }
     .pill-turnaround { background: #ccfbf1; color: #0f766e; }
     .pill-neutral { background: var(--bg); color: var(--muted); border: 1px solid var(--border); }
-    .two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(520px, 1fr)); gap: 16px; margin-top: 14px; }
-    .chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(540px, 1fr)); gap: 18px; margin-bottom: 20px; }
+    .two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 14px; }
+    .two-col > div { min-width: 0; }
+    .chart-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin-bottom: 20px; }
+    .chart-grid > .section { min-width: 0; overflow: hidden; }
+    @media (max-width: 1080px) {
+      .chart-grid, .two-col { grid-template-columns: 1fr; }
+    }
     .filter-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; align-items: center; }
     .filter-bar input, .filter-bar select {
       background: var(--bg);
@@ -590,10 +595,23 @@
         } catch (e) {}
       });
     }
+    function resizeAllCharts() {
+      if (typeof Plotly === "undefined") return;
+      document.querySelectorAll(".plotly-graph-div").forEach((el) => {
+        try { Plotly.Plots.resize(el); } catch (e) {}
+      });
+    }
     (function initTheme() {
       const saved = localStorage.getItem("mm_theme") || "light";
       if (saved === "dark") document.documentElement.setAttribute("data-theme", "dark");
-      window.addEventListener("load", () => applyChartTheme(saved));
+      window.addEventListener("load", () => {
+        applyChartTheme(saved);
+        resizeAllCharts();
+        if (typeof ResizeObserver !== "undefined") {
+          const ro = new ResizeObserver(() => resizeAllCharts());
+          document.querySelectorAll(".chart-grid > .section").forEach((s) => ro.observe(s));
+        }
+      });
     })();
     function toggleTheme() {
       const cur = document.documentElement.getAttribute("data-theme");
