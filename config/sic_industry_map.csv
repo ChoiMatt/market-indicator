@@ -96,6 +96,7 @@ sic_start,sic_end,industry,sector,priority
 3700,3799,Automobiles & EVs,Consumer Discretionary,3
 4512,4581,Airlines & Air Freight,Industrials,1
 4011,4013,Railroads & Trucking,Industrials,1
+4100,4199,Railroads & Trucking,Industrials,2
 4210,4231,Railroads & Trucking,Industrials,1
 4400,4499,Marine Shipping & Logistics,Industrials,1
 4700,4789,Marine Shipping & Logistics,Industrials,2
@@ -113,7 +114,7 @@ sic_start,sic_end,industry,sector,priority
 5311,5399,Specialty & Broadline Retail,Consumer Discretionary,2
 5600,5735,Specialty & Broadline Retail,Consumer Discretionary,2
 5900,5999,Specialty & Broadline Retail,Consumer Discretionary,3
-5812,5813,Restaurants & Food Service,Consumer Discretionary,1
+5810,5819,Restaurants & Food Service,Consumer Discretionary,1
 2200,2399,"Apparel, Footwear & Luxury",Consumer Discretionary,2
 3100,3199,"Apparel, Footwear & Luxury",Consumer Discretionary,2
 2500,2599,Home Furnishings & Appliances,Consumer Discretionary,2

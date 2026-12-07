@@ -1,5 +1,5 @@
 symbol,industry,sector,reason
-# Manual industry overrides for major foreign ADRs, newly listed IPOs, or known SIC quirks.
+# Manual industry overrides for major foreign ADRs, FDIC-regulated banks, BDCs, or known SIC quirks.
 # Applied after SEC EDGAR SIC mapping so explicit overrides always win.
 TSM,Semiconductors,Technology,Taiwan ADR (20-F filer)
 ASML,Semiconductors,Technology,Netherlands ADR
@@ -19,6 +19,32 @@ JD,E-Commerce & Internet Media,Consumer Discretionary,Cayman ADR
 MELI,E-Commerce & Internet Media,Consumer Discretionary,LatAm e-commerce
 SE,E-Commerce & Internet Media,Communication Services,Singapore ADR
 NU,Regional & Commercial Banks,Financials,Cayman fintech bank
+# FDIC-regulated banks (file with FDIC rather than SEC EDGAR 10-K -> no EDGAR SIC)
+OZK,Regional & Commercial Banks,Financials,FDIC-regulated bank
+TOWN,Regional & Commercial Banks,Financials,FDIC-regulated bank
+NBN,Regional & Commercial Banks,Financials,FDIC-regulated bank
+HIFS,Regional & Commercial Banks,Financials,FDIC-regulated savings bank
+# Major listed Business Development Companies (1940-Act specialty lenders -> no EDGAR SIC)
+ARCC,Crypto & Specialty Finance,Financials,BDC specialty credit lender
+BXSL,Crypto & Specialty Finance,Financials,BDC specialty credit lender
+OBDC,Crypto & Specialty Finance,Financials,BDC specialty credit lender
+OTF,Crypto & Specialty Finance,Financials,BDC specialty credit lender
+MAIN,Crypto & Specialty Finance,Financials,BDC specialty credit lender
+HTGC,Crypto & Specialty Finance,Financials,BDC venture debt lender
+FSK,Crypto & Specialty Finance,Financials,BDC specialty credit lender
+TRIN,Crypto & Specialty Finance,Financials,BDC specialty credit lender
+CSWC,Crypto & Specialty Finance,Financials,BDC specialty credit lender
+GSBD,Crypto & Specialty Finance,Financials,BDC specialty credit lender
+PFLT,Crypto & Specialty Finance,Financials,BDC specialty credit lender
+BBDC,Crypto & Specialty Finance,Financials,BDC specialty credit lender
+MSDL,Crypto & Specialty Finance,Financials,BDC specialty credit lender
+FSCO,Crypto & Specialty Finance,Financials,BDC specialty credit lender
+TSLX,Crypto & Specialty Finance,Financials,BDC specialty credit lender
+GBDC,Crypto & Specialty Finance,Financials,BDC specialty credit lender
+BCSF,Crypto & Specialty Finance,Financials,BDC specialty credit lender
+NMFC,Crypto & Specialty Finance,Financials,BDC specialty credit lender
+OCSL,Crypto & Specialty Finance,Financials,BDC specialty credit lender
+TCPC,Crypto & Specialty Finance,Financials,BDC specialty credit lender
 COIN,Crypto & Specialty Finance,Financials,Crypto exchange
 HOOD,Crypto & Specialty Finance,Financials,Retail brokerage / crypto
 MSTR,Crypto & Specialty Finance,Financials,Bitcoin treasury / software

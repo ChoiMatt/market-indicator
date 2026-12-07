@@ -39,6 +39,8 @@ def test_sic_mapper_precedence_and_coverage() -> None:
     assert mapper.lookup("6199")[0] == "Crypto & Specialty Finance"
     assert mapper.lookup("8062")[0] == "Health Care Services"
     assert mapper.lookup("1520")[0] == "Construction & Engineering"
+    assert mapper.lookup("5810")[0] == "Restaurants & Food Service"
+    assert mapper.lookup("4100")[0] == "Railroads & Trucking"
     # Broad fallbacks keep unclassified minimal
     assert mapper.lookup("3640")[0] == "Electrical Equipment & Power"
     assert mapper.lookup("2899")[0] == "Chemicals & Specialty Materials"
@@ -66,9 +68,15 @@ def test_nasdaq_directory_filtering_cqs_symbols_cefs_reits_and_adrs() -> None:
             "ACT Symbol|Security Name|Exchange|CQS Symbol|ETF|Round Lot Size|Test Issue|NASDAQ Symbol",
             "BRK B|Berkshire Hathaway Inc. Class B Common Stock|N|BRK.B|N|100|N|BRK-B",
             "O|Realty Income Corporation Real Estate Investment Trust Common Stock|N|O|N|100|N|O",
+            "FBRT|Franklin BSP Realty Trust, Inc. Common Stock|N|FBRT|N|100|N|FBRT",
+            "BLK|BlackRock, Inc. Common Stock|N|BLK|N|100|N|BLK",
+            "BXSL|Blackstone Secured Lending Fund Common Shares of Beneficial Interest|N|BXSL|N|100|N|BXSL",
             "TSM|Taiwan Semiconductor Manufacturing Company Ltd. American Depositary Shares|N|TSM|N|100|N|TSM",
             "BAC$P|Bank of America Corporation Depositary Shares Preferred Series P|N|BACpP|N|100|N|BAC-P",
             "PTY|PIMCO Corporate & Income Opportunity Fund|N|PTY|N|100|N|PTY",
+            "GOF|Guggenheim Strategic Opportunities Fund Common Shares of Beneficial Interest|N|GOF|N|100|N|GOF",
+            "BST|BlackRock Science and Technology Trust Common Shares of Beneficial Interest|N|BST|N|100|N|BST",
+            "MQY|Blackrock MuniYield Quality Fund, Inc. Common Stock|N|MQY|N|100|N|MQY",
             "TBB|AT&T Inc. 5.35% Global Notes due 2066|N|TBB|N|100|N|TBB",
             "SPY|SPDR S&P 500 ETF Trust|P|SPY|Y|100|N|SPY",
             "XYZ+|Example Corp Warrants|N|XYZ.WS|N|100|N|XYZ+",
@@ -86,8 +94,8 @@ def test_nasdaq_directory_filtering_cqs_symbols_cefs_reits_and_adrs() -> None:
         df = nclient.fetch_us_equity_universe()
 
     rows = {r["symbol"]: r for r in df.to_dicts()}
-    # Valid common stocks, 5-letter common stock GOOGL, dot-normalized BRK.B, REIT O, and ADRs TSM/ASML must pass
-    assert set(rows.keys()) == {"AAPL", "ASML", "BRK.B", "GOOGL", "O", "TSM"}
+    # Valid common stocks, REITs (O, FBRT), asset managers (BLK), BDCs (BXSL), and ADRs pass; CEFs (PTY, GOF, BST, MQY) dropped
+    assert set(rows.keys()) == {"AAPL", "ASML", "BLK", "BRK.B", "BXSL", "FBRT", "GOOGL", "O", "TSM"}
     assert rows["TSM"]["type"] == "ADRC"
     assert rows["ASML"]["type"] == "ADRC"
     assert rows["BRK.B"]["primary_exchange"] == "XNYS"

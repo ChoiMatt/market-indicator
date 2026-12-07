@@ -20,6 +20,7 @@ from src.analytics.features import compute_stock_features
 from src.analytics.industry import compute_industry_history
 from src.ingest.backfill import (
     fetch_daily_update,
+    reclassify_local_tickers,
     reconcile_splits,
     run_backfill,
     run_weekly_refresh,
@@ -216,6 +217,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Bypass minimum breadth universe assertion (useful for small custom tests).",
     )
     parser.add_argument(
+        "--reclassify",
+        action="store_true",
+        help="Re-apply CEF filters, SIC map, and ticker overrides to local tickers.parquet before rendering.",
+    )
+    parser.add_argument(
         "--notify",
         action="store_true",
         help="Send Telegram / Discord daily digest if credentials are configured.",
@@ -292,6 +298,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.mode == "render":
+        if args.reclassify:
+            reclassify_local_tickers(settings)
         run_analytics_and_render(
             settings,
             target_date=args.date,

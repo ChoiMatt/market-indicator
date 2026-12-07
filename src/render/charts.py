@@ -8,10 +8,19 @@ import polars as pl
 from src.analytics.breadth import MliPercentileBands
 from src.analytics.industry import IndustrySnapshot
 
+# Empty template omits ~12 KB of unused Plotly defaults per chart and prevents
+# hardcoded dark-navy template colors from fighting dark mode CSS.
+_MINIMAL_TEMPLATE = go.layout.Template(data={}, layout={})
+
 _BASE_LAYOUT = dict(
+    template=_MINIMAL_TEMPLATE,
     paper_bgcolor="rgba(0,0,0,0)",
     plot_bgcolor="rgba(0,0,0,0)",
-    font=dict(family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif", size=12),
+    font=dict(
+        family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+        size=12,
+        color="#334155",
+    ),
     margin=dict(l=48, r=24, t=42, b=36),
     hovermode="x unified",
 )
@@ -64,26 +73,43 @@ def build_pulse_chart_html(
     max_abs = max(max(up_vals, default=350), max(dn_vals, default=350), 350)
     y_bound = int(max_abs * 1.15)
 
-    fig.add_hline(y=300, line_dash="dash", line_color="#15803d", line_width=1.3,
-                  annotation_text="+300 Thrust", annotation_position="top left")
-    fig.add_hline(y=-300, line_dash="dash", line_color="#991b1b", line_width=1.3,
-                  annotation_text="-300 Distribution", annotation_position="bottom left")
+    fig.add_hline(
+        y=300,
+        line_dash="dash",
+        line_color="#15803d",
+        line_width=1.3,
+        annotation_text="+300 Thrust",
+        annotation_position="top left",
+    )
+    fig.add_hline(
+        y=-300,
+        line_dash="dash",
+        line_color="#991b1b",
+        line_width=1.3,
+        annotation_text="-300 Distribution",
+        annotation_position="bottom left",
+    )
     fig.add_hline(y=0, line_color="#64748b", line_width=1.0)
 
-    fig.update_layout(
+    layout = {
         **_BASE_LAYOUT,
-        barmode="relative",
-        height=340,
-        yaxis=dict(
+        "barmode": "relative",
+        "height": 340,
+        "yaxis": dict(
             title="Stocks Moving >= 4%",
             range=[-y_bound, y_bound],
             gridcolor="rgba(148,163,184,0.22)",
             zeroline=False,
         ),
-        xaxis=dict(gridcolor="rgba(148,163,184,0.12)", type="category", nticks=10),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
+        "xaxis": dict(gridcolor="rgba(148,163,184,0.12)", type="category", nticks=10),
+        "legend": dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
+    }
+    fig.update_layout(**layout)
+    return fig.to_html(
+        include_plotlyjs=False,
+        full_html=False,
+        config={"displayModeBar": False, "responsive": True},
     )
-    return fig.to_html(include_plotlyjs=False, full_html=False, config={"displayModeBar": False, "responsive": True})
 
 
 def build_mli_chart_html(
@@ -121,7 +147,7 @@ def build_mli_chart_html(
     for level, label, color in (
         (bands.p05, f"P5 ({bands.p05:.1f}%)", "#dc2626"),
         (bands.p10, f"P10 ({bands.p10:.1f}%)", "#ea580c"),
-        (bands.p50, f"Median ({bands.p50:.1f}%)", "#475569"),
+        (bands.p50, f"Median ({bands.p50:.1f}%)", "#64748b"),
         (bands.p90, f"P90 ({bands.p90:.1f}%)", "#ca8a04"),
         (bands.p95, f"P95 ({bands.p95:.1f}%)", "#b91c1c"),
     ):
@@ -162,7 +188,11 @@ def build_mli_chart_html(
         "showlegend": False,
     }
     fig.update_layout(**layout)
-    return fig.to_html(include_plotlyjs=False, full_html=False, config={"displayModeBar": False, "responsive": True})
+    return fig.to_html(
+        include_plotlyjs=False,
+        full_html=False,
+        config={"displayModeBar": False, "responsive": True},
+    )
 
 
 def build_rotation_scatter_html(snapshot: IndustrySnapshot) -> str:
@@ -199,7 +229,7 @@ def build_rotation_scatter_html(snapshot: IndustrySnapshot) -> str:
                 name=tier_labels[tier_key],
                 text=[
                     r["industry"]
-                    if abs(float(r["delta_lift"])) >= 0.45 or abs(float(r["pace"]) * 100.0) >= 3.0
+                    if abs(float(r["delta_lift"])) >= 0.55 or abs(float(r["pace"]) * 100.0) >= 3.8
                     else ""
                     for r in sub
                 ],
@@ -208,7 +238,7 @@ def build_rotation_scatter_html(snapshot: IndustrySnapshot) -> str:
                 marker=dict(
                     size=[max(9.0, min(26.0, float(r["fixed_base_n"]) ** 0.55)) for r in sub],
                     color=tier_colors[tier_key],
-                    opacity=0.82,
+                    opacity=0.84,
                     line=dict(width=1.0, color="#ffffff"),
                 ),
                 customdata=[
@@ -237,8 +267,11 @@ def build_rotation_scatter_html(snapshot: IndustrySnapshot) -> str:
     layout = {
         **_BASE_LAYOUT,
         "hovermode": "closest",
-        "height": 390,
-        "title": dict(text=f"Relative Share Shift (Δlift) vs. Absolute Speed (pace)  |  {r_text}", font=dict(size=13)),
+        "height": 430,
+        "title": dict(
+            text=f"Relative Share Shift (Δlift) vs. Absolute Speed (pace)  |  {r_text}",
+            font=dict(size=13),
+        ),
         "xaxis": dict(
             title="pace = 21d Median − (63d Median / 3)  [%]",
             ticksuffix="%",
@@ -253,4 +286,8 @@ def build_rotation_scatter_html(snapshot: IndustrySnapshot) -> str:
         "legend": dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
     }
     fig.update_layout(**layout)
-    return fig.to_html(include_plotlyjs=False, full_html=False, config={"displayModeBar": False, "responsive": True})
+    return fig.to_html(
+        include_plotlyjs=False,
+        full_html=False,
+        config={"displayModeBar": False, "responsive": True},
+    )

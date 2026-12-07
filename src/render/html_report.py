@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import jinja2
+import plotly.offline
 import polars as pl
 
 from config.settings import Settings
@@ -29,23 +30,33 @@ TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 def _fmt_num(val: float | None, digits: int = 2, suffix: str = "", signed: bool = False) -> str:
     if val is None:
         return "—"
+    rounded = round(float(val), digits)
+    if rounded == 0.0:
+        # Avoid misleading signed zero like "-0.00" or "+0.00"
+        return f"{0.0:,.{digits}f}{suffix}"
     sign = "+" if signed else ""
-    return f"{val:{sign},.{digits}f}{suffix}"
+    return f"{rounded:{sign},.{digits}f}{suffix}"
 
 
 def _fmt_pct_ratio(val: float | None, digits: int = 1, signed: bool = True) -> str:
-    """Format a decimal return (e.g., 0.123 -> +12.3%)."""
+    """Format a decimal return (e.g., 0.123 -> +12.3%), normalizing near-zero to unsigned 0.0%."""
     if val is None:
         return "—"
-    pct = val * 100.0
+    pct = round(float(val) * 100.0, digits)
+    if pct == 0.0:
+        return f"{0.0:.{digits}f}%"
     sign = "+" if signed else ""
     return f"{pct:{sign}.{digits}f}%"
 
 
-def _sign_cls(val: float | None) -> str:
-    if val is None or abs(val) < 1e-12:
+def _sign_cls(val: float | None, *, digits: int = 2, is_pct_ratio: bool = False) -> str:
+    if val is None:
         return "muted"
-    return "pos" if val > 0 else "neg"
+    scaled = float(val) * 100.0 if is_pct_ratio else float(val)
+    rounded = round(scaled, digits)
+    if rounded == 0.0:
+        return "muted"
+    return "pos" if rounded > 0 else "neg"
 
 
 def _archetype_pill_cls(archetype: str) -> str:
@@ -81,7 +92,7 @@ def _breadth_row_view(row: dict[str, Any]) -> dict[str, Any]:
         dn_cls = ""
 
     ratio = row.get("ratio_10d")
-    ratio_cls = "cf-warn-red" if (ratio is not None and ratio < 1.0) else ""
+    ratio_cls = "cf-warn-red" if (ratio is not None and round(float(ratio), 2) < 1.0) else ""
 
     p20 = row.get("pct_above_20d")
     if p20 is None:
@@ -188,7 +199,9 @@ def _format_level_row(rec: dict[str, Any], max_lift: float) -> dict[str, Any]:
     else:
         stars = ""
 
-    bar_pct = min(100.0, (lift / max(max_lift, 2.0)) * 100.0)
+    scale_max = max(max_lift, 2.0)
+    bar_pct = min(100.0, (lift / scale_max) * 100.0)
+    baseline_tick_pct = round(min(100.0, (1.0 / scale_max) * 100.0), 1)
     bar_color = "#16a34a" if tier == "strong" else ("#dc2626" if tier == "weak" else "#64748b")
 
     if streak > 0:
@@ -206,6 +219,7 @@ def _format_level_row(rec: dict[str, Any], max_lift: float) -> dict[str, Any]:
         "penetration_fmt": _fmt_num(rec.get("penetration_pct"), 1, "%"),
         "lift_fmt": f"{lift:.2f}x",
         "lift_bar_pct": round(bar_pct, 1),
+        "lift_baseline_pct": baseline_tick_pct,
         "lift_bar_color": bar_color,
         "z_fmt": f"{z:+.2f}",
         "z_cls": "pos" if z > 1.96 else ("neg" if z < -1.96 else "muted"),
@@ -213,11 +227,11 @@ def _format_level_row(rec: dict[str, Any], max_lift: float) -> dict[str, Any]:
         "streak_fmt": streak_fmt,
         "streak_cls": streak_cls,
         "med_63d_fmt": _fmt_pct_ratio(rec.get("med_63d")),
-        "med_63d_cls": _sign_cls(rec.get("med_63d")),
+        "med_63d_cls": _sign_cls(rec.get("med_63d"), digits=1, is_pct_ratio=True),
         "delta_lift_fmt": _fmt_num(rec.get("delta_lift"), 2, signed=True),
-        "delta_lift_cls": _sign_cls(rec.get("delta_lift")),
+        "delta_lift_cls": _sign_cls(rec.get("delta_lift"), digits=2),
         "pace_fmt": _fmt_pct_ratio(rec.get("pace")),
-        "pace_cls": _sign_cls(rec.get("pace")),
+        "pace_cls": _sign_cls(rec.get("pace"), digits=1, is_pct_ratio=True),
         "archetype": arch,
         "archetype_cls": _archetype_pill_cls(arch),
     }
@@ -233,13 +247,13 @@ def _format_direction_row(rec: dict[str, Any]) -> dict[str, Any]:
         "lift_transition_fmt": f"{l_prev:.2f}x → {l_now:.2f}x",
         "delta_lift_fmt": _fmt_num(rec.get("delta_lift"), 2, signed=True),
         "med_5d_fmt": _fmt_pct_ratio(rec.get("med_5d")),
-        "med_5d_cls": _sign_cls(rec.get("med_5d")),
+        "med_5d_cls": _sign_cls(rec.get("med_5d"), digits=1, is_pct_ratio=True),
         "med_21d_fmt": _fmt_pct_ratio(rec.get("med_21d")),
-        "med_21d_cls": _sign_cls(rec.get("med_21d")),
+        "med_21d_cls": _sign_cls(rec.get("med_21d"), digits=1, is_pct_ratio=True),
         "med_63d_fmt": _fmt_pct_ratio(rec.get("med_63d")),
-        "med_63d_cls": _sign_cls(rec.get("med_63d")),
+        "med_63d_cls": _sign_cls(rec.get("med_63d"), digits=1, is_pct_ratio=True),
         "pace_fmt": _fmt_pct_ratio(rec.get("pace")),
-        "pace_cls": _sign_cls(rec.get("pace")),
+        "pace_cls": _sign_cls(rec.get("pace"), digits=1, is_pct_ratio=True),
         "archetype": arch,
         "archetype_cls": _archetype_pill_cls(arch),
     }
@@ -306,6 +320,7 @@ def render_dashboard_html(
     )
     template = env.get_template("dashboard.html.j2")
     html = template.render(
+        plotly_js_version=plotly.offline.get_plotlyjs_version(),
         report_date=snapshot.date.isoformat(),
         generated_at=generated_at,
         is_prelim=is_prelim,

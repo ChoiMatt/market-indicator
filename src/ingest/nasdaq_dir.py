@@ -47,14 +47,31 @@ _NON_COMMON_NAME_RE = re.compile(
     r"exchange[\s\-]traded\s+(?:fund|note|product)|etf|etn|"
     r"contingent\s+value\s+right|cvr|"
     r"closed[\s\-]end|"
-    r"(?:income|municipal|muni|bond|credit|dividend|opportunity|strategic|high[\s\-]yield|"
-    r"tax[\s\-]free|total\s+return|equity\s+income|multi[\s\-]sector|floating\s+rate|"
-    r"global\s+income|term)\s+(?:fund|trust)|"
+    r"muni(?:yield|holdings|assets|fund|cipal)|"
+    r"(?:income|municipal|muni|bond|credit|dividend|opportunity|opportunities|strategic|"
+    r"high[\s\-]yield|tax[\s\-]free|total\s+return|equity\s+income|multi[\s\-]sector|"
+    r"floating\s+rate|global\s+income|term|equity|infrastructure|strategies|strategy|"
+    r"solutions|investment|diversified|realty|real\s+estate|innovation|all[\s\-]star|"
+    r"value|managed\s+municipals?)\s+(?:fund|portfolio)|"
     r"royalty\s+trust|acquisition\s+corp(?:oration)?\.?\s*(?:warrant|unit|right)"
     r")\b"
     r"|\b\d+(?:\.\d+)?%\s*(?:series|notes|debentures|senior|subordinated|preferred|cumulative)",
     re.IGNORECASE,
 )
+
+# Closed-End Fund sponsors issuing listed Trust / Fund / Portfolio shares (1940-Act CEFs)
+_CEF_SPONSOR_NAME_RE = re.compile(
+    r"\b(?:blackrock|nuveen|pimco|gabelli|eaton\s+vance|cohen\s*&\s*steers|doubleline|"
+    r"guggenheim|western\s+asset|invesco|franklin|royce|adams\s+diversified|"
+    r"liberty\s+all[\s\-]star|cornerstone|tortoise|first\s+trust|calamos|flaherty|"
+    r"kayne\s+anderson|abrdn|john\s+hancock|mfs|putnam|virtus|allspring|neuberger\s+berman|"
+    r"alliancebernstein|templeton|sprucegrove|tcw|tekla|destiny\s+tech100|pershing\s+square\s+usa)\b"
+    r".*\b(?:fund|trust|portfolio|income|opportunities|energy\s+infrastructure|ltd|inc)\b",
+    re.IGNORECASE,
+)
+
+# Known BDCs / operating lenders whose names contain "Fund" yet trade as specialty-credit equities
+_EXPLICIT_KEEP_SYMBOLS = frozenset({"BXSL", "MSDL"})
 
 # Depositary Shares are preferreds UNLESS explicitly "American Depositary Shares/Receipts" (ADRs)
 _DEPOSITARY_PREF_RE = re.compile(r"\bdepositary\s+shares?\b", re.IGNORECASE)
@@ -79,9 +96,24 @@ def is_common_or_adr(symbol: str, security_name: str, *, is_etf: bool, is_test: 
     if not name:
         return True
 
+    if symbol in _EXPLICIT_KEEP_SYMBOLS:
+        return True
+
     is_adr = bool(_ADR_NAME_RE.search(name))
     if _DEPOSITARY_PREF_RE.search(name) and not is_adr:
         return False
+
+    if _CEF_SPONSOR_NAME_RE.search(name):
+        # Preserve legitimate REITs (e.g., "Franklin BSP Realty Trust") and operating asset managers
+        if re.search(r"\b(?:realty|property|mortgage|hotel|real\s+estate)\s+trust\b", name, re.IGNORECASE):
+            pass
+        elif re.search(
+            r"\b(?:fund|trust|portfolio|opportunities|municipal|muni|income|dividend|yield|"
+            r"strategies|energy\s+infrastructure|tech100|pershing\s+square\s+usa)\b",
+            name,
+            re.IGNORECASE,
+        ):
+            return False
 
     if _NON_COMMON_NAME_RE.search(name):
         # Preserve legitimate REITs unless they are preferred shares / notes / warrants

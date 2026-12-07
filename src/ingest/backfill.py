@@ -11,8 +11,8 @@ from config.settings import Settings
 from src.ingest.alpaca_client import BENCHMARK_ETFS, AlpacaBarsClient
 from src.ingest.calendar_utils import latest_trading_day, shift_trading_days
 from src.ingest.edgar_client import SecEdgarClient
-from src.ingest.nasdaq_dir import NasdaqDirectoryClient
-from src.ingest.sic_mapper import SicIndustryMapper
+from src.ingest.nasdaq_dir import NasdaqDirectoryClient, is_common_or_adr
+from src.ingest.sic_mapper import SicIndustryMapper, normalize_ticker_canonical
 from src.ingest.sp500_client import Sp500Client
 from src.ingest.storage import atomic_write_parquet, upsert_bars_partitioned, upsert_sp500
 
@@ -36,6 +36,45 @@ def sync_metadata(settings: Settings) -> pl.DataFrame:
     atomic_write_parquet(enriched, settings.tickers_path)
     logger.info("Saved %d enriched tickers to %s.", enriched.height, settings.tickers_path)
     return enriched
+
+
+def reclassify_local_tickers(settings: Settings) -> pl.DataFrame:
+    """Re-apply CEF/common-stock filter, SIC map, and overrides to local `tickers.parquet` offline."""
+    if not settings.tickers_path.exists():
+        raise FileNotFoundError(f"Missing {settings.tickers_path}; run `--mode sync-meta` first.")
+
+    mapper = SicIndustryMapper.from_csv(settings.sic_map_path)
+    overrides = SecEdgarClient.load_ticker_overrides(settings.ticker_overrides_path)
+    existing = pl.read_parquet(settings.tickers_path)
+
+    kept_rows: list[dict[str, object]] = []
+    dropped_count = 0
+    for row in existing.to_dicts():
+        sym = normalize_ticker_canonical(str(row["symbol"]))
+        name = str(row.get("name") or "")
+        if not is_common_or_adr(sym, name, is_etf=False, is_test=False):
+            dropped_count += 1
+            continue
+        if sym in overrides:
+            industry, sector = overrides[sym]
+        else:
+            industry, sector = mapper.lookup(row.get("sic_code"))
+        row["symbol"] = sym
+        row["industry"] = industry
+        row["sector"] = sector
+        kept_rows.append(row)
+
+    updated = pl.DataFrame(kept_rows, schema=existing.schema).sort("symbol")
+    atomic_write_parquet(updated, settings.tickers_path)
+    unc = updated.filter(pl.col("industry") == "Unclassified").height
+    logger.info(
+        "Re-classified local tickers offline: kept=%d, dropped_non_common=%d, unclassified=%d (%.2f%%).",
+        updated.height,
+        dropped_count,
+        unc,
+        (unc / updated.height * 100.0) if updated.height else 0.0,
+    )
+    return updated
 
 
 def _load_active_symbols(settings: Settings) -> list[str]:

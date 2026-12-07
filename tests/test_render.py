@@ -9,7 +9,36 @@ from pathlib import Path
 from config.settings import Settings
 from src.ingest.demo_data import generate_demo_dataset
 from src.main import run_analytics_and_render
+from src.render.html_report import _breadth_row_view, _fmt_num, _fmt_pct_ratio, _sign_cls
 from src.render.notify import format_digest_text
+
+
+def test_formatting_avoids_signed_zero_and_red_1_00_ratio() -> None:
+    assert _fmt_pct_ratio(-0.0002) == "0.0%"
+    assert _fmt_pct_ratio(0.0002) == "0.0%"
+    assert _sign_cls(-0.0002, digits=1, is_pct_ratio=True) == "muted"
+    assert _fmt_num(-0.001, digits=2, signed=True) == "0.00"
+
+    row = _breadth_row_view(
+        {
+            "date": dt.date(2026, 10, 12),
+            "sp500_close": 7807.24,
+            "sp500_chg_pct": -0.06,
+            "up_4pct": 45,
+            "dn_4pct": 202,
+            "ratio_10d": 0.996,  # Rounds to 1.00 -> should not be red-highlighted
+            "pct_above_20d": 44.3,
+            "pct_above_50d": 30.9,
+            "spy_atr_ext": 2.09,
+            "qqq_atr_ext": 2.00,
+            "mlt_n": 297,
+            "mom_universe_n": 2590,
+            "mli_pct": 11.5,
+            "breadth_universe_n": 2295,
+        }
+    )
+    assert row["ratio_10d_fmt"] == "1.00"
+    assert row["ratio_10d_cls"] == ""
 
 
 def test_end_to_end_demo_pipeline_and_html_dashboard(tmp_path: Path) -> None:
@@ -46,8 +75,14 @@ def test_end_to_end_demo_pipeline_and_html_dashboard(tmp_path: Path) -> None:
         "Semiconductors",
         "Biotech &amp; Pharma",
         "Plotly.newPlot",
+        "applyChartTheme",
+        "lift-baseline-tick",
+        'value="Broad Leader"',
+        'value="Lagging Industry"',
     ):
         assert required_fragment in html, f"Missing expected dashboard section/content: {required_fragment}"
+    assert ">-0.0%<" not in html
+    assert ">+0.0%<" not in html
 
     summary = json.loads((settings.site_dir / "summary.json").read_text(encoding="utf-8"))
     assert summary["date"] == as_of.isoformat()
