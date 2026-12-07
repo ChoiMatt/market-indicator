@@ -11,7 +11,7 @@ import httpx
 import polars as pl
 
 from config.settings import Settings
-from src.ingest.calendar_utils import UTC_TZ
+from src.ingest.calendar_utils import ET_TZ, UTC_TZ, latest_trading_day, session_close_utc
 from src.ingest.rate_limit import TokenBucketRateLimiter, request_with_retry
 from src.ingest.sic_mapper import normalize_ticker_canonical
 
@@ -67,7 +67,6 @@ class AlpacaBarsClient:
             settings.alpaca_rate_limit_per_min,
             burst=10.0,
         )
-        self._resolved_feed: str | None = None
 
     def close(self) -> None:
         if self._owns_client:
@@ -96,12 +95,33 @@ class AlpacaBarsClient:
         feed: str,
         now_utc: dt.datetime | None = None,
     ) -> str:
-        """Compute RFC3339 `end` timestamp clamped to `now - 16m` for delayed SIP safety."""
+        """Compute RFC3339 `end` timestamp safe for Alpaca Free Basic `feed=sip`.
+
+        On Free Basic accounts, `/v2/stocks/bars` with `timeframe=1Day&feed=sip`
+        rejects queries touching an in-progress trading day (before close + 15m)
+        or timestamps within the last 15 minutes with `403 Forbidden`.
+        """
+        effective_date = end_date
+        current = (now_utc or dt.datetime.now(UTC_TZ)).astimezone(UTC_TZ)
+        if feed == "sip":
+            today_et = current.astimezone(ET_TZ).date()
+            if effective_date >= today_et:
+                settled_utc = session_close_utc(today_et) + dt.timedelta(minutes=16)
+                if current < settled_utc:
+                    prev_closed = latest_trading_day(now_utc=current, require_sip_settled=True)
+                    logger.warning(
+                        "Requested SIP daily bars through %s before NYSE close+16m (%s UTC); "
+                        "clamping end date to last settled session %s.",
+                        effective_date,
+                        settled_utc.strftime("%H:%M"),
+                        prev_closed,
+                    )
+                    effective_date = prev_closed
+
         requested_end = dt.datetime(
-            end_date.year, end_date.month, end_date.day, 23, 59, 59, tzinfo=UTC_TZ
+            effective_date.year, effective_date.month, effective_date.day, 23, 59, 59, tzinfo=UTC_TZ
         )
-        if feed in ("delayed_sip", "sip"):
-            current = (now_utc or dt.datetime.now(UTC_TZ)).astimezone(UTC_TZ)
+        if feed == "sip":
             safe_cutoff = current - dt.timedelta(minutes=16)
             effective_end = min(requested_end, safe_cutoff)
         else:
@@ -118,12 +138,8 @@ class AlpacaBarsClient:
         feed: str | None = None,
         now_utc: dt.datetime | None = None,
     ) -> list[dict[str, Any]]:
-        """Fetch daily bars for one symbol batch, exhausting `next_page_token`.
-
-        Automatically falls back from `sip` -> `delayed_sip` if Alpaca returns
-        403 Forbidden on a Free Basic account.
-        """
-        effective_feed = feed or self._resolved_feed or self._settings.alpaca_feed
+        """Fetch daily bars for one symbol batch, exhausting `next_page_token`."""
+        effective_feed = feed or self._settings.alpaca_feed
         url = f"{self._settings.alpaca_data_base_url.rstrip('/')}/v2/stocks/bars"
         start_iso = f"{start_date.isoformat()}T00:00:00Z"
         end_iso = self._safe_end_iso(end_date, feed=effective_feed, now_utc=now_utc)
@@ -163,23 +179,15 @@ class AlpacaBarsClient:
                     limiter=self._limiter,
                 )
             except httpx.HTTPStatusError as exc:
-                if exc.response.status_code == 403 and effective_feed == "sip":
-                    logger.warning(
-                        "Alpaca returned 403 on feed=sip; switching automatically to feed=delayed_sip."
-                    )
-                    effective_feed = "delayed_sip"
-                    self._resolved_feed = "delayed_sip"
-                    params["feed"] = effective_feed
-                    resp = request_with_retry(
-                        self._client,
-                        "GET",
-                        url,
-                        headers=self._headers(),
-                        params=params,
-                        limiter=self._limiter,
-                    )
-                else:
-                    raise
+                logger.error(
+                    "Alpaca HTTP %s for feed=%s (%s..%s): %s",
+                    exc.response.status_code,
+                    effective_feed,
+                    start_iso,
+                    end_iso,
+                    exc.response.text[:300],
+                )
+                raise
             payload = resp.json()
             bars_by_symbol: dict[str, list[dict[str, Any]]] = payload.get("bars") or {}
 

@@ -44,24 +44,47 @@ def is_trading_day(day: dt.date) -> bool:
     return day.weekday() < 5
 
 
-def latest_trading_day(as_of: dt.date | None = None) -> dt.date:
-    """Return the most recent NYSE trading day on or before `as_of` (defaults to today ET)."""
-    target = as_of or now_et().date()
+def latest_trading_day(
+    as_of: dt.date | None = None,
+    *,
+    now_utc: dt.datetime | None = None,
+    require_sip_settled: bool = True,
+    settle_delay_minutes: int = 16,
+) -> dt.date:
+    """Return the most recent completed NYSE trading day.
+
+    When `as_of` is omitted and `require_sip_settled` is True, if today is an
+    open NYSE session that has not yet passed `session_close + 16 minutes`
+    (the Alpaca Free Basic SIP 15-minute delay boundary), steps back to the
+    previous completed trading session so intraday runs never hit 403.
+    """
+    current_utc = (now_utc or dt.datetime.now(UTC_TZ)).astimezone(UTC_TZ)
+    today_et = current_utc.astimezone(ET_TZ).date()
+    target = as_of or today_et
+
     cal = _get_xnys_calendar()
+    candidate: dt.date | None = None
     if cal is not None:
         try:
             first_session = cal.first_session.date()
             last_session = cal.last_session.date()
             if first_session <= target <= last_session:
-                session = cal.date_to_session(target.isoformat(), direction="previous")
-                return session.date()
+                candidate = cal.date_to_session(target.isoformat(), direction="previous").date()
         except Exception as exc:
             logger.debug("latest_trading_day fallback for %s: %s", target, exc)
 
-    cursor = target
-    while cursor.weekday() >= 5:
-        cursor -= dt.timedelta(days=1)
-    return cursor
+    if candidate is None:
+        cursor = target
+        while cursor.weekday() >= 5:
+            cursor -= dt.timedelta(days=1)
+        candidate = cursor
+
+    if as_of is None and require_sip_settled and candidate == today_et:
+        settled_utc = session_close_utc(candidate) + dt.timedelta(minutes=settle_delay_minutes)
+        if current_utc < settled_utc:
+            return shift_trading_days(candidate, -1)
+
+    return candidate
 
 
 def trading_days_between(start: dt.date, end: dt.date) -> list[dt.date]:

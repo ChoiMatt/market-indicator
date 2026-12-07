@@ -11,7 +11,7 @@ import polars as pl
 
 from config.settings import PROJECT_ROOT, Settings
 from src.ingest.alpaca_client import AlpacaBarsClient
-from src.ingest.calendar_utils import is_trading_day, is_within_et_window
+from src.ingest.calendar_utils import is_trading_day, is_within_et_window, latest_trading_day
 from src.ingest.edgar_client import SecEdgarClient
 from src.ingest.nasdaq_dir import NasdaqDirectoryClient
 from src.ingest.rate_limit import TokenBucketRateLimiter
@@ -151,15 +151,13 @@ def test_edgar_client_ticker_normalization_cache_and_overrides(tmp_path: Path) -
     assert enriched_1.height == 3
 
 
-def test_alpaca_client_end_clamping_pagination_and_403_fallback() -> None:
+def test_alpaca_client_end_clamping_intraday_safety_and_pagination() -> None:
     captured_params: list[dict[str, str]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         params = dict(request.url.params)
         captured_params.append(params)
-        # Simulate Free Basic returning 403 on `feed=sip` -> client must auto-retry with `delayed_sip`
-        if params.get("feed") == "sip":
-            return httpx.Response(403, json={"message": "subscription does not permit querying recent SIP data"})
+        assert params.get("feed") == "sip"
         if params.get("page_token") is None:
             return httpx.Response(
                 200,
@@ -182,22 +180,35 @@ def test_alpaca_client_end_clamping_pagination_and_403_fallback() -> None:
 
     settings = Settings(alpaca_api_key="k", alpaca_secret_key="s", alpaca_feed="sip")
     client = httpx.Client(transport=httpx.MockTransport(handler))
-    now_utc = dt.datetime(2026, 11, 20, 21, 20, 0, tzinfo=dt.timezone.utc)  # 16:20 EST
-
+    # Case 1: Post-close at 16:20 EST (21:20 UTC) -> end clamped to 21:04:00Z (now - 16 min)
+    post_close_utc = dt.datetime(2026, 11, 20, 21, 20, 0, tzinfo=dt.timezone.utc)
     with AlpacaBarsClient(settings, http_client=client, limiter=_fast_limiter()) as aclient:
         df = aclient.fetch_daily_bars(
             ["AAPL"],
             dt.date(2026, 11, 20),
             dt.date(2026, 11, 20),
             include_benchmarks=True,
-            now_utc=now_utc,
+            now_utc=post_close_utc,
         )
 
-    assert [p["feed"] for p in captured_params] == ["sip", "delayed_sip", "delayed_sip"]
+    assert len(captured_params) == 2
+    assert captured_params[0]["feed"] == "sip"
     assert captured_params[0]["adjustment"] == "split"
-    # End timestamp must be clamped to <= 21:04:00Z (now - 16 min)
     assert captured_params[0]["end"] == "2026-11-20T21:04:00Z"
     assert set(df["symbol"].to_list()) == {"AAPL", "SPY"}
+
+    # Case 2: Intraday Monday 2026-12-07 at 10:04 EST (15:04 UTC) -> clamps end back to Friday 2026-12-04
+    captured_params.clear()
+    intraday_utc = dt.datetime(2026, 12, 7, 15, 4, 0, tzinfo=dt.timezone.utc)
+    with AlpacaBarsClient(settings, http_client=client, limiter=_fast_limiter()) as aclient:
+        aclient.fetch_daily_bars(
+            ["AAPL"],
+            dt.date(2026, 12, 1),
+            dt.date(2026, 12, 7),
+            include_benchmarks=False,
+            now_utc=intraday_utc,
+        )
+    assert captured_params[0]["end"] == "2026-12-04T23:59:59Z"
 
 
 def test_sp500_cascade_merges_yfinance_same_day_with_authoritative_fred_csv() -> None:
@@ -267,6 +278,11 @@ def test_partitioned_parquet_upsert_and_duckdb_query(tmp_path: Path) -> None:
 def test_calendar_holidays_and_dst_schedule_window() -> None:
     assert is_trading_day(dt.date(2026, 12, 25)) is False
     assert is_trading_day(dt.date(2026, 12, 24)) is True
+
+    # Before NYSE close + 16m on Monday 2026-12-07 -> steps back to Friday 2026-12-04
+    assert latest_trading_day(now_utc=dt.datetime(2026, 12, 7, 15, 4, tzinfo=dt.timezone.utc)) == dt.date(2026, 12, 4)
+    # After NYSE close + 16m on Monday 2026-12-07 (21:20 UTC = 16:20 EST) -> returns 2026-12-07
+    assert latest_trading_day(now_utc=dt.datetime(2026, 12, 7, 21, 20, tzinfo=dt.timezone.utc)) == dt.date(2026, 12, 7)
 
     et = ZoneInfo("America/New_York")
     assert is_within_et_window(16, 20, current_et=dt.datetime(2026, 11, 20, 16, 25, tzinfo=et)) is True

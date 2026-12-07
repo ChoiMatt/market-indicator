@@ -24,9 +24,9 @@ class Settings(BaseSettings):
     # 1. Alpaca Market Data API (the ONLY API key required; free paper-trading keys work)
     alpaca_api_key: str = ""
     alpaca_secret_key: str = ""
-    # Uses `sip` with mandatory `end <= now_utc - 16m` clamping, auto-falling back to
-    # `delayed_sip` if Alpaca ever returns 403 on a Free Basic account.
-    alpaca_feed: Literal["sip", "delayed_sip", "iex"] = "sip"
+    # Uses `sip` (valid on `/v2/stocks/bars` when `end` is on a settled session and
+    # <= now_utc - 16m). Set to `iex` only if you want live intraday single-exchange bars.
+    alpaca_feed: Literal["sip", "iex"] = "sip"
     alpaca_data_base_url: str = "https://data.alpaca.markets"
     alpaca_rate_limit_per_min: int = Field(default=180, ge=1, le=200)
     alpaca_batch_size_daily: int = Field(default=100, ge=1, le=200)
