@@ -11,7 +11,13 @@ import polars as pl
 
 from config.settings import PROJECT_ROOT, Settings
 from src.ingest.alpaca_client import AlpacaBarsClient
-from src.ingest.calendar_utils import is_trading_day, is_within_et_window, latest_trading_day
+from src.ingest.calendar_utils import (
+    is_in_et_time_range,
+    is_trading_day,
+    is_within_et_window,
+    latest_trading_day,
+)
+from src.main import _should_skip_scheduled_run
 from src.ingest.edgar_client import SecEdgarClient
 from src.ingest.nasdaq_dir import NasdaqDirectoryClient
 from src.ingest.rate_limit import TokenBucketRateLimiter
@@ -296,3 +302,21 @@ def test_calendar_holidays_and_dst_schedule_window() -> None:
     assert is_within_et_window(16, 20, current_et=dt.datetime(2026, 11, 20, 16, 25, tzinfo=et)) is True
     assert is_within_et_window(16, 20, current_et=dt.datetime(2026, 11, 20, 15, 20, tzinfo=et)) is False
     assert is_within_et_window(21, 30, current_et=dt.datetime(2026, 11, 20, 21, 32, tzinfo=et)) is True
+
+    # Asymmetric forward-tolerant jitter guard (16:18-17:15 ET prelim; 21:20-22:20 ET eod)
+    assert is_in_et_time_range(16, 18, 17, 15, current_et=dt.datetime(2026, 11, 20, 16, 17, tzinfo=et)) is False
+    assert is_in_et_time_range(16, 18, 17, 15, current_et=dt.datetime(2026, 11, 20, 16, 18, tzinfo=et)) is True
+    assert is_in_et_time_range(16, 18, 17, 15, current_et=dt.datetime(2026, 11, 20, 17, 12, tzinfo=et)) is True
+    assert is_in_et_time_range(16, 18, 17, 15, current_et=dt.datetime(2026, 11, 20, 17, 16, tzinfo=et)) is False
+
+    # Schedule guard: rejects off-DST (15:25 EST / 20:30 EST) and holidays; accepts up to 50m queue jitter
+    assert _should_skip_scheduled_run("prelim", current_et=dt.datetime(2026, 12, 9, 15, 25, tzinfo=et))[0] is True
+    assert _should_skip_scheduled_run("prelim", current_et=dt.datetime(2026, 12, 9, 16, 25, tzinfo=et))[0] is False
+    assert _should_skip_scheduled_run("prelim", current_et=dt.datetime(2026, 12, 9, 17, 14, tzinfo=et))[0] is False
+    assert _should_skip_scheduled_run("prelim", current_et=dt.datetime(2026, 12, 9, 17, 25, tzinfo=et))[0] is True
+    assert _should_skip_scheduled_run("eod", current_et=dt.datetime(2026, 12, 9, 20, 30, tzinfo=et))[0] is True
+    assert _should_skip_scheduled_run("eod", current_et=dt.datetime(2026, 12, 9, 21, 30, tzinfo=et))[0] is False
+    assert _should_skip_scheduled_run("eod", current_et=dt.datetime(2026, 12, 9, 22, 18, tzinfo=et))[0] is False
+    assert _should_skip_scheduled_run("eod", current_et=dt.datetime(2026, 12, 9, 22, 25, tzinfo=et))[0] is True
+    # Christmas Day 2026 (NYSE closed) must always skip
+    assert _should_skip_scheduled_run("prelim", current_et=dt.datetime(2026, 12, 25, 16, 25, tzinfo=et))[0] is True

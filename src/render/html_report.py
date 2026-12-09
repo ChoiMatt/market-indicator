@@ -259,6 +259,22 @@ def _format_direction_row(rec: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def list_archived_report_dates(
+    reports_dir: Path,
+    *,
+    include_date: dt.date | None = None,
+) -> list[str]:
+    """Return sorted (newest-first) archived `YYYY-MM-DD` report dates."""
+    dates: set[str] = set()
+    if reports_dir.exists():
+        for p in reports_dir.iterdir():
+            if p.is_dir() and len(p.name) == 10 and (p / "index.html").exists():
+                dates.add(p.name)
+    if include_date is not None:
+        dates.add(include_date.isoformat())
+    return sorted(dates, reverse=True)
+
+
 def render_dashboard_html(
     daily_breadth_df: pl.DataFrame,
     bands: MliPercentileBands,
@@ -269,6 +285,7 @@ def render_dashboard_html(
     run_mode: str = "eod",
     table_days: int = 42,
     top_n_rotation: int = 10,
+    available_dates: list[str] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Render the self-contained HTML dashboard and machine-readable `summary.json` payload."""
     cfg = settings or Settings()
@@ -313,6 +330,11 @@ def render_dashboard_html(
     corr_r_fmt = f"{corr_r:+.2f}" if corr_r is not None else "N/A"
     low_corr_warning = corr_r is not None and abs(corr_r) < 0.35
 
+    archive_dates = (
+        sorted(set(available_dates) | {snapshot.date.isoformat()}, reverse=True)
+        if available_dates is not None
+        else list_archived_report_dates(cfg.reports_dir, include_date=snapshot.date)
+    )
     generated_at = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     env = jinja2.Environment(
         loader=jinja2.FileSystemLoader(str(TEMPLATES_DIR)),
@@ -322,6 +344,7 @@ def render_dashboard_html(
     html = template.render(
         plotly_js_version=plotly.offline.get_plotlyjs_version(),
         report_date=snapshot.date.isoformat(),
+        available_dates=archive_dates,
         generated_at=generated_at,
         is_prelim=is_prelim,
         run_mode=run_mode,
@@ -406,13 +429,60 @@ def render_dashboard_html(
     return html, summary
 
 
+def sync_archive_to_site(
+    settings: Settings,
+    *,
+    latest_date: dt.date | None = None,
+) -> list[str]:
+    """Sync ALL archived reports from `data/outputs/reports/YYYY-MM-DD/` into `site/`.
+
+    Ensures ephemeral CI runners (where `site/` starts empty every run) always publish
+    every historical date alongside root `site/index.html` and `site/history.json`.
+    """
+    site_dir = settings.site_dir
+    site_dir.mkdir(parents=True, exist_ok=True)
+    available_dates = list_archived_report_dates(settings.reports_dir)
+
+    for d_str in available_dates:
+        src_dir = settings.reports_dir / d_str
+        dst_dir = site_dir / d_str
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        src_html = src_dir / "index.html"
+        src_summary = src_dir / "summary.json"
+        if src_html.exists():
+            shutil.copy2(src_html, dst_dir / "index.html")
+        if src_summary.exists():
+            shutil.copy2(src_summary, dst_dir / "summary.json")
+
+    effective_latest = (
+        latest_date.isoformat()
+        if latest_date is not None
+        else (available_dates[0] if available_dates else None)
+    )
+    if effective_latest is not None:
+        latest_dir = settings.reports_dir / effective_latest
+        if (latest_dir / "index.html").exists():
+            shutil.copy2(latest_dir / "index.html", site_dir / "index.html")
+        if (latest_dir / "summary.json").exists():
+            shutil.copy2(latest_dir / "summary.json", site_dir / "summary.json")
+
+    (site_dir / "history.json").write_text(
+        json.dumps({"latest": effective_latest, "dates": available_dates}, indent=2),
+        encoding="utf-8",
+    )
+    return available_dates
+
+
 def write_and_publish_report(
     html: str,
     summary: dict[str, Any],
     report_date: dt.date,
     settings: Settings,
+    *,
+    sync_site: bool = True,
+    publish_as_latest: bool = True,
 ) -> Path:
-    """Write dated report under `data/outputs/reports/YYYY-MM-DD/` and publish to `site/`."""
+    """Write dated report under `data/outputs/reports/YYYY-MM-DD/` and sync all archives to `site/`."""
     date_str = report_date.isoformat()
     report_dir = settings.reports_dir / date_str
     report_dir.mkdir(parents=True, exist_ok=True)
@@ -422,24 +492,15 @@ def write_and_publish_report(
     html_path.write_text(html, encoding="utf-8")
     summary_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    # Publish static site for GitHub Pages / Cloudflare Pages
-    site_dir = settings.site_dir
-    dated_site_dir = site_dir / date_str
-    dated_site_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(html_path, site_dir / "index.html")
-    shutil.copy2(summary_path, site_dir / "summary.json")
-    shutil.copy2(html_path, dated_site_dir / "index.html")
-    shutil.copy2(summary_path, dated_site_dir / "summary.json")
-
-    # Maintain archive manifest
-    available_dates = sorted(
-        [p.name for p in settings.reports_dir.iterdir() if p.is_dir() and (p / "index.html").exists()],
-        reverse=True,
-    )
-    (site_dir / "history.json").write_text(
-        json.dumps({"latest": date_str, "dates": available_dates}, indent=2),
-        encoding="utf-8",
-    )
-
-    logger.info("Published report to %s and %s.", html_path, site_dir / "index.html")
+    if sync_site:
+        available = sync_archive_to_site(
+            settings,
+            latest_date=report_date if publish_as_latest else None,
+        )
+        logger.info(
+            "Published report %s and synced %d archived date(s) to %s.",
+            date_str,
+            len(available),
+            settings.site_dir,
+        )
     return html_path

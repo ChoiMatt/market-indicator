@@ -172,3 +172,25 @@ def is_within_et_window(
     # Handle midnight wrap-around safely (e.g., 23:55 vs 00:05)
     delta_minutes = min(delta_minutes, 1440.0 - delta_minutes)
     return delta_minutes <= tolerance_minutes
+
+
+def is_in_et_time_range(
+    start_hour: int,
+    start_minute: int,
+    end_hour: int,
+    end_minute: int,
+    current_et: dt.datetime | None = None,
+) -> bool:
+    """Return True if `current_et` falls within `[start, end]` inclusive in America/New_York.
+
+    Asymmetric forward-tolerant windows (e.g., 16:18–17:15 ET for prelim and
+    21:20–22:20 ET for EOD) prevent off-DST triggers from running early while
+    tolerating up to ~50 minutes of GitHub Actions cron queue jitter.
+    """
+    now = current_et.astimezone(ET_TZ) if current_et is not None else now_et()
+    cur_mins = now.hour * 60 + now.minute
+    start_mins = start_hour * 60 + start_minute
+    end_mins = end_hour * 60 + end_minute
+    if start_mins <= end_mins:
+        return start_mins <= cur_mins <= end_mins
+    return cur_mins >= start_mins or cur_mins <= end_mins

@@ -17,7 +17,7 @@ from src.analytics.breadth import (
     validate_health_guards,
 )
 from src.analytics.features import compute_stock_features
-from src.analytics.industry import compute_industry_history
+from src.analytics.industry import compute_industry_snapshots
 from src.ingest.backfill import (
     fetch_daily_update,
     reclassify_local_tickers,
@@ -27,13 +27,18 @@ from src.ingest.backfill import (
     sync_metadata,
 )
 from src.ingest.calendar_utils import (
+    is_in_et_time_range,
     is_trading_day,
-    is_within_et_window,
     now_et,
 )
 from src.ingest.demo_data import generate_demo_dataset
 from src.ingest.storage import query_bars_duckdb, upsert_daily_output
-from src.render.html_report import render_dashboard_html, write_and_publish_report
+from src.render.html_report import (
+    list_archived_report_dates,
+    render_dashboard_html,
+    sync_archive_to_site,
+    write_and_publish_report,
+)
 from src.render.notify import send_notifications
 
 logger = logging.getLogger(__name__)
@@ -48,17 +53,27 @@ def _configure_logging(verbose: bool = False) -> None:
     )
 
 
-def _should_skip_scheduled_run(mode: str) -> tuple[bool, str]:
-    """DST-safe and NYSE-holiday-safe schedule guard for dual-cron GitHub Actions runs."""
-    current_et = now_et()
+def _should_skip_scheduled_run(
+    mode: str,
+    *,
+    current_et: dt.datetime | None = None,
+) -> tuple[bool, str]:
+    """DST-safe, jitter-tolerant, and NYSE-holiday-safe guard for dual-cron GitHub Actions runs.
+
+    Uses asymmetric forward-tolerant windows so off-DST triggers (15:25 EST / 20:30 EST)
+    are always skipped while up to ~50 minutes of GitHub Actions cron queue delay is accepted:
+    - `prelim`: 16:18–17:15 ET (strictly after Alpaca's 16:16 ET SIP settlement)
+    - `eod`:    21:20–22:20 ET (after post-market settlement & ~21:00 ET FRED SP500)
+    """
+    now = current_et if current_et is not None else now_et()
     if mode in ("prelim", "eod"):
-        target_day = current_et.date()
+        target_day = now.date()
         if not is_trading_day(target_day):
             return True, f"{target_day} is not an open NYSE trading session."
-        if mode == "prelim" and not is_within_et_window(16, 20, tolerance_minutes=35, current_et=current_et):
-            return True, f"Current ET time {current_et:%H:%M} outside 16:20 ET prelim window."
-        if mode == "eod" and not is_within_et_window(21, 30, tolerance_minutes=35, current_et=current_et):
-            return True, f"Current ET time {current_et:%H:%M} outside 21:30 ET EOD window."
+        if mode == "prelim" and not is_in_et_time_range(16, 18, 17, 15, current_et=now):
+            return True, f"Current ET time {now:%H:%M} outside 16:18–17:15 ET prelim window."
+        if mode == "eod" and not is_in_et_time_range(21, 20, 22, 20, current_et=now):
+            return True, f"Current ET time {now:%H:%M} outside 21:20–22:20 ET EOD window."
     return False, "ok"
 
 
@@ -69,10 +84,11 @@ def run_analytics_and_render(
     is_prelim: bool = False,
     run_mode: str = "eod",
     industry_streak_days: int = 25,
+    render_history: int = 1,
     skip_health_guard: bool = False,
     notify: bool = False,
 ) -> Path:
-    """Compute breadth + industry analytics from local Parquet/DuckDB and publish HTML dashboard."""
+    """Compute breadth + industry analytics from local Parquet/DuckDB and publish HTML dashboard(s)."""
     if not settings.tickers_path.exists():
         raise FileNotFoundError(
             f"Missing {settings.tickers_path}. Run `--mode bootstrap` or `--mode demo`."
@@ -127,15 +143,18 @@ def run_analytics_and_render(
     available_dates = (
         daily_breadth_new.filter(pl.col("date") <= as_of)["date"].sort().to_list()
     )
-    ind_dates = available_dates[-industry_streak_days:]
-    industry_hist, latest_snapshot = compute_industry_history(
+    n_render = max(1, int(render_history))
+    render_dates = available_dates[-n_render:]
+    ind_dates = available_dates[-(n_render + industry_streak_days) :]
+
+    industry_hist, snapshots_by_date = compute_industry_snapshots(
         all_bars,
         tickers_df,
         ind_dates,
         settings=settings,
         features_df=features_df,
     )
-    if latest_snapshot is None:
+    if as_of not in snapshots_by_date:
         raise RuntimeError(f"Could not compute industry snapshot for {as_of}.")
 
     if not industry_hist.is_empty():
@@ -146,20 +165,54 @@ def run_analytics_and_render(
             sort_cols=["date", "industry"],
         )
 
-    html, summary = render_dashboard_html(
-        daily_breadth_full.filter(pl.col("date") <= as_of),
-        bands,
-        latest_snapshot,
-        settings=settings,
-        is_prelim=is_prelim,
-        run_mode=run_mode,
+    # Pre-compute complete archive date list so every newly rendered page's dropdown lists all dates
+    existing_archive = set(list_archived_report_dates(settings.reports_dir))
+    all_archive_dates = sorted(
+        existing_archive | {d.isoformat() for d in render_dates},
+        reverse=True,
     )
-    report_path = write_and_publish_report(html, summary, as_of, settings)
 
-    if notify:
-        send_notifications(summary, settings)
+    latest_report_path: Path | None = None
+    latest_summary: dict[str, object] | None = None
+    for d in render_dates:
+        snap = snapshots_by_date.get(d)
+        if snap is None:
+            continue
+        is_latest_day = d == as_of
+        html, summary = render_dashboard_html(
+            daily_breadth_full.filter(pl.col("date") <= d),
+            bands,
+            snap,
+            settings=settings,
+            is_prelim=is_prelim if is_latest_day else False,
+            run_mode=run_mode,
+            available_dates=all_archive_dates,
+        )
+        rpath = write_and_publish_report(
+            html,
+            summary,
+            d,
+            settings,
+            sync_site=False,
+            publish_as_latest=is_latest_day,
+        )
+        if is_latest_day:
+            latest_report_path = rpath
+            latest_summary = summary
 
-    return report_path
+    synced_dates = sync_archive_to_site(settings, latest_date=as_of)
+    logger.info(
+        "Synced %d archived dashboard(s) to %s (latest=%s).",
+        len(synced_dates),
+        settings.site_dir,
+        as_of,
+    )
+
+    if notify and latest_summary is not None:
+        send_notifications(latest_summary, settings)
+
+    assert latest_report_path is not None
+    return latest_report_path
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -222,6 +275,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Re-apply CEF filters, SIC map, and ticker overrides to local tickers.parquet before rendering.",
     )
     parser.add_argument(
+        "--render-history",
+        type=int,
+        default=1,
+        help="Number of recent trading days to render as archived daily dashboards (default: 1; e.g. 20 for ~1 month).",
+    )
+    parser.add_argument(
         "--notify",
         action="store_true",
         help="Send Telegram / Discord daily digest if credentials are configured.",
@@ -260,6 +319,7 @@ def main(argv: list[str] | None = None) -> int:
             target_date=args.date,
             is_prelim=False,
             run_mode="bootstrap",
+            render_history=max(1, args.render_history),
             skip_health_guard=args.skip_health_guard,
             notify=args.notify,
         )
@@ -305,6 +365,7 @@ def main(argv: list[str] | None = None) -> int:
             target_date=args.date,
             is_prelim=False,
             run_mode="render",
+            render_history=max(1, args.render_history),
             skip_health_guard=args.skip_health_guard,
             notify=args.notify,
         )

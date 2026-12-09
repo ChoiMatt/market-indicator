@@ -430,6 +430,71 @@ def compute_industry_snapshot(
     )
 
 
+def _attach_streaks_to_snapshot(
+    snapshot: IndustrySnapshot,
+    history_df: pl.DataFrame,
+) -> IndustrySnapshot:
+    """Return a copy of `snapshot` with `streak_days` joined from `history_df`."""
+    if snapshot.level_table.is_empty() or history_df.is_empty():
+        return snapshot
+    day_streaks = history_df.filter(pl.col("date") == snapshot.date).select(
+        ["industry", "streak_days"]
+    )
+    enriched_level = snapshot.level_table.join(
+        day_streaks, on="industry", how="left"
+    ).with_columns(pl.col("streak_days").fill_null(0).cast(pl.Int64))
+    return IndustrySnapshot(
+        date=snapshot.date,
+        market_base_n=snapshot.market_base_n,
+        market_mlt_n=snapshot.market_mlt_n,
+        market_p0=snapshot.market_p0,
+        level_table=enriched_level,
+        direction_table=snapshot.direction_table,
+        correlation_r=snapshot.correlation_r,
+        unclassified_count=snapshot.unclassified_count,
+        unclassified_pct=snapshot.unclassified_pct,
+        unclassified_med_63d=snapshot.unclassified_med_63d,
+        small_industry_count=snapshot.small_industry_count,
+        small_industry_stock_count=snapshot.small_industry_stock_count,
+        excluded_new_listings_count=snapshot.excluded_new_listings_count,
+        fixed_cohort_n=snapshot.fixed_cohort_n,
+        fixed_p0_today=snapshot.fixed_p0_today,
+        fixed_p0_21d_ago=snapshot.fixed_p0_21d_ago,
+    )
+
+
+def compute_industry_snapshots(
+    bars_df: pl.DataFrame,
+    tickers_df: pl.DataFrame,
+    dates: list[dt.date],
+    *,
+    settings: Settings | None = None,
+    features_df: pl.DataFrame | None = None,
+) -> tuple[pl.DataFrame, dict[dt.date, IndustrySnapshot]]:
+    """Compute streak-enriched `IndustrySnapshot` objects for every date in `dates`."""
+    feats = features_df if features_df is not None else compute_stock_features(bars_df)
+    sorted_dates = sorted(set(dates))
+    frames: list[pl.DataFrame] = []
+    raw_snaps: dict[dt.date, IndustrySnapshot] = {}
+
+    for day in sorted_dates:
+        snap = compute_industry_snapshot(feats, tickers_df, day, settings=settings)
+        if not snap.level_table.is_empty():
+            frames.append(snap.level_table)
+        raw_snaps[day] = snap
+
+    if not frames:
+        return pl.DataFrame(), raw_snaps
+
+    history_df = pl.concat(frames, how="vertical").sort(["industry", "date"])
+    history_df = attach_significance_streaks(history_df)
+    enriched_snaps = {
+        day: _attach_streaks_to_snapshot(snap, history_df)
+        for day, snap in raw_snaps.items()
+    }
+    return history_df, enriched_snaps
+
+
 def compute_industry_history(
     bars_df: pl.DataFrame,
     tickers_df: pl.DataFrame,
@@ -439,50 +504,17 @@ def compute_industry_history(
     features_df: pl.DataFrame | None = None,
 ) -> tuple[pl.DataFrame, IndustrySnapshot | None]:
     """Compute industry tables across `dates` and attach consecutive significance streaks."""
-    feats = features_df if features_df is not None else compute_stock_features(bars_df)
-    sorted_dates = sorted(set(dates))
-    frames: list[pl.DataFrame] = []
-    latest_snapshot: IndustrySnapshot | None = None
-
-    for day in sorted_dates:
-        snap = compute_industry_snapshot(feats, tickers_df, day, settings=settings)
-        if not snap.level_table.is_empty():
-            frames.append(snap.level_table)
-        latest_snapshot = snap
-
-    if not frames:
-        return pl.DataFrame(), latest_snapshot
-
-    history_df = pl.concat(frames, how="vertical").sort(["industry", "date"])
-    history_df = attach_significance_streaks(history_df)
-
-    if latest_snapshot is not None and not latest_snapshot.level_table.is_empty():
-        latest_streaks = history_df.filter(pl.col("date") == latest_snapshot.date).select(
-            ["industry", "streak_days"]
-        )
-        enriched_level = latest_snapshot.level_table.join(
-            latest_streaks, on="industry", how="left"
-        ).with_columns(pl.col("streak_days").fill_null(0).cast(pl.Int64))
-        latest_snapshot = IndustrySnapshot(
-            date=latest_snapshot.date,
-            market_base_n=latest_snapshot.market_base_n,
-            market_mlt_n=latest_snapshot.market_mlt_n,
-            market_p0=latest_snapshot.market_p0,
-            level_table=enriched_level,
-            direction_table=latest_snapshot.direction_table,
-            correlation_r=latest_snapshot.correlation_r,
-            unclassified_count=latest_snapshot.unclassified_count,
-            unclassified_pct=latest_snapshot.unclassified_pct,
-            unclassified_med_63d=latest_snapshot.unclassified_med_63d,
-            small_industry_count=latest_snapshot.small_industry_count,
-            small_industry_stock_count=latest_snapshot.small_industry_stock_count,
-            excluded_new_listings_count=latest_snapshot.excluded_new_listings_count,
-            fixed_cohort_n=latest_snapshot.fixed_cohort_n,
-            fixed_p0_today=latest_snapshot.fixed_p0_today,
-            fixed_p0_21d_ago=latest_snapshot.fixed_p0_21d_ago,
-        )
-
-    return history_df, latest_snapshot
+    history_df, snaps = compute_industry_snapshots(
+        bars_df,
+        tickers_df,
+        dates,
+        settings=settings,
+        features_df=features_df,
+    )
+    if not snaps:
+        return history_df, None
+    latest_date = max(snaps.keys())
+    return history_df, snaps[latest_date]
 
 
 def attach_significance_streaks(industry_history_df: pl.DataFrame) -> pl.DataFrame:

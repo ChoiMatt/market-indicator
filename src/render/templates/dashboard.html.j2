@@ -87,6 +87,33 @@
       cursor: pointer;
     }
     .btn:hover { border-color: var(--accent); color: var(--accent); }
+    .date-select {
+      background: var(--card);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 5px 10px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      cursor: pointer;
+    }
+    .date-select:hover, .date-select:focus { border-color: var(--accent); outline: none; }
+    .archive-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+      padding: 9px 13px;
+      border-radius: 8px;
+      background: rgba(37, 99, 235, 0.12);
+      border: 1px solid rgba(37, 99, 235, 0.30);
+      color: var(--text);
+      font-size: 0.82rem;
+    }
+    .archive-banner a { color: var(--accent); font-weight: 600; text-decoration: none; }
+    .archive-banner a:hover { text-decoration: underline; }
     .kpi-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
@@ -250,14 +277,24 @@
         {% if run_mode == 'demo' %}
           <span class="badge badge-demo">DEMO SYNTHETIC DATA</span>
         {% elif is_prelim %}
-          <span class="badge badge-prelim">PRELIM &middot; 16:20 ET</span>
+          <span class="badge badge-prelim">PRELIM &middot; 16:25 ET</span>
         {% else %}
           <span class="badge badge-eod">FINAL EOD</span>
         {% endif %}
+        <select id="dateArchive" class="date-select" aria-label="Select report date" onchange="navigateReportDate(this.value)">
+          {% for d in available_dates %}
+            <option value="{{ d }}" {% if d == report_date %}selected{% endif %}>{{ d }}{% if loop.first %} (Latest){% endif %}</option>
+          {% endfor %}
+        </select>
         <button class="btn" type="button" onclick="toggleTheme()">Toggle Theme</button>
         <button class="btn" type="button" onclick="window.print()">Print / Save PDF</button>
       </div>
     </header>
+
+    <div id="archiveBanner" class="archive-banner">
+      <span>Viewing archived snapshot for <strong>{{ report_date }}</strong>.</span>
+      <a id="latestLink" href="./">Jump to Latest &rarr;</a>
+    </div>
 
     {% if latest.sp500_is_proxy %}
       <div class="alert-inline">
@@ -601,12 +638,63 @@
         try { Plotly.Plots.resize(el); } catch (e) {}
       });
     }
+    const CURRENT_REPORT_DATE = "{{ report_date }}";
+    const IN_DATED_DIR = /\/\d{4}-\d{2}-\d{2}\/(?:index\.html)?$/.test(window.location.pathname);
+    const SITE_ROOT_PREFIX = IN_DATED_DIR ? "../" : "./";
+
+    function navigateReportDate(targetDate) {
+      if (!targetDate) return;
+      const isFileProto = window.location.protocol === "file:";
+      const suffix = isFileProto ? "index.html" : "";
+      if (targetDate === "latest") {
+        window.location.href = SITE_ROOT_PREFIX + suffix;
+      } else {
+        window.location.href = SITE_ROOT_PREFIX + targetDate + "/" + suffix;
+      }
+    }
+
+    function populateDateArchive(dates, latestDate) {
+      const sel = document.getElementById("dateArchive");
+      if (!sel || !Array.isArray(dates) || dates.length === 0) return;
+      const uniqueDates = Array.from(new Set(dates.concat([CURRENT_REPORT_DATE]))).sort().reverse();
+      const effectiveLatest = latestDate || uniqueDates[0];
+      sel.innerHTML = "";
+      uniqueDates.forEach((d) => {
+        const opt = document.createElement("option");
+        opt.value = d === effectiveLatest ? "latest" : d;
+        opt.textContent = d === effectiveLatest ? `${d} (Latest)` : d;
+        if (d === CURRENT_REPORT_DATE) opt.selected = true;
+        sel.appendChild(opt);
+      });
+      const banner = document.getElementById("archiveBanner");
+      const latestLink = document.getElementById("latestLink");
+      if (banner && latestLink && effectiveLatest && CURRENT_REPORT_DATE !== effectiveLatest) {
+        const suffix = window.location.protocol === "file:" ? "index.html" : "";
+        latestLink.href = SITE_ROOT_PREFIX + suffix;
+        latestLink.textContent = `Jump to Latest (${effectiveLatest}) →`;
+        banner.style.display = "flex";
+      }
+    }
+
+    async function loadArchiveDates() {
+      if (!window.location.protocol.startsWith("http")) return;
+      try {
+        const resp = await fetch(`${SITE_ROOT_PREFIX}history.json?t=${Date.now()}`, { cache: "no-store" });
+        if (!resp.ok) return;
+        const manifest = await resp.json();
+        if (manifest && Array.isArray(manifest.dates)) {
+          populateDateArchive(manifest.dates, manifest.latest);
+        }
+      } catch (e) {}
+    }
+
     (function initTheme() {
       const saved = localStorage.getItem("mm_theme") || "light";
       if (saved === "dark") document.documentElement.setAttribute("data-theme", "dark");
       window.addEventListener("load", () => {
         applyChartTheme(saved);
         resizeAllCharts();
+        loadArchiveDates();
         if (typeof ResizeObserver !== "undefined") {
           const ro = new ResizeObserver(() => resizeAllCharts());
           document.querySelectorAll(".chart-grid > .section").forEach((s) => ro.observe(s));

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import shutil
 from pathlib import Path
 
 from config.settings import Settings
@@ -77,6 +78,9 @@ def test_end_to_end_demo_pipeline_and_html_dashboard(tmp_path: Path) -> None:
         "Plotly.newPlot",
         "applyChartTheme",
         "lift-baseline-tick",
+        'id="dateArchive"',
+        "loadArchiveDates",
+        "archiveBanner",
         'value="Broad Leader"',
         'value="Lagging Industry"',
     ):
@@ -94,3 +98,48 @@ def test_end_to_end_demo_pipeline_and_html_dashboard(tmp_path: Path) -> None:
     assert "US Market Monitor" in digest
     assert "4% Pulse:" in digest
     assert "Dashboard: https://example.github.io/market-monitor/" in digest
+
+
+def test_archive_sync_survives_ephemeral_site_wipe_and_multi_day_render(tmp_path: Path) -> None:
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        site_dir=tmp_path / "site",
+        min_breadth_universe_size=1500,
+    )
+    as_of = generate_demo_dataset(settings, num_trading_days=140, end_date=dt.date(2026, 12, 4))
+
+    # Render 3 recent sessions into data/outputs/reports/ and site/
+    run_analytics_and_render(
+        settings,
+        target_date=as_of,
+        is_prelim=False,
+        run_mode="render",
+        render_history=3,
+    )
+    hist_1 = json.loads((settings.site_dir / "history.json").read_text(encoding="utf-8"))
+    assert len(hist_1["dates"]) == 3
+    assert hist_1["latest"] == "2026-12-04"
+    for d_str in hist_1["dates"]:
+        assert (settings.site_dir / d_str / "index.html").exists()
+        assert (settings.site_dir / d_str / "summary.json").exists()
+
+    # Simulate an ephemeral GitHub Actions runner where `site/` starts completely empty
+    shutil.rmtree(settings.site_dir)
+    assert not settings.site_dir.exists()
+
+    # Re-render only latest day (render_history=1); ALL archived dates must be synced back into site/
+    run_analytics_and_render(
+        settings,
+        target_date=as_of,
+        is_prelim=False,
+        run_mode="eod",
+        render_history=1,
+    )
+    hist_2 = json.loads((settings.site_dir / "history.json").read_text(encoding="utf-8"))
+    assert hist_2["dates"] == hist_1["dates"]
+    for d_str in hist_2["dates"]:
+        assert (settings.site_dir / d_str / "index.html").exists()
+    # Every option in the latest HTML's date switcher lists all 3 archived dates
+    latest_html = (settings.site_dir / "index.html").read_text(encoding="utf-8")
+    for d_str in hist_2["dates"]:
+        assert f'value="{d_str}"' in latest_html
