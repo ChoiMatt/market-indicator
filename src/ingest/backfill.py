@@ -32,6 +32,7 @@ def sync_metadata(settings: Settings) -> pl.DataFrame:
             mapper,
             cache_path=settings.cik_sic_cache_path,
             overrides_path=settings.ticker_overrides_path,
+            seed_path=settings.sec_sic_seed_path,
         )
     atomic_write_parquet(enriched, settings.tickers_path)
     logger.info("Saved %d enriched tickers to %s.", enriched.height, settings.tickers_path)

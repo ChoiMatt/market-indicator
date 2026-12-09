@@ -146,6 +146,7 @@ def test_edgar_client_ticker_normalization_cache_and_overrides(tmp_path: Path) -
             mapper,
             cache_path=settings.cik_sic_cache_path,
             overrides_path=PROJECT_ROOT / "config" / "ticker_industry_overrides.csv",
+            use_default_seed=False,
         )
         assert len(submission_calls) == 2
         # Second run must hit cache -> ZERO new submission HTTP calls
@@ -154,6 +155,7 @@ def test_edgar_client_ticker_normalization_cache_and_overrides(tmp_path: Path) -
             mapper,
             cache_path=settings.cik_sic_cache_path,
             overrides_path=PROJECT_ROOT / "config" / "ticker_industry_overrides.csv",
+            use_default_seed=False,
         )
         assert len(submission_calls) == 2
 
@@ -163,6 +165,43 @@ def test_edgar_client_ticker_normalization_cache_and_overrides(tmp_path: Path) -
     assert rows["AAPL"]["industry"] == "Computer & Hardware"
     assert rows["TSM"]["industry"] == "Semiconductors"
     assert enriched_1.height == 3
+
+
+def test_edgar_client_survives_403_using_bundled_seed_and_overrides(tmp_path: Path) -> None:
+    def blocked_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, text="Forbidden")
+
+    settings = Settings(sec_user_agent="TestMonitor qa@domain.org", data_dir=tmp_path)
+    mapper = SicIndustryMapper.from_csv(PROJECT_ROOT / "config" / "sic_industry_map.csv")
+    tickers = pl.DataFrame(
+        {
+            "symbol": ["AAPL", "BRK.B", "SBUX", "TSM", "BRANDNEWIPO"],
+            "name": ["Apple", "Berkshire", "Starbucks", "TSMC ADR", "Brand New IPO Corp"],
+            "type": ["CS", "CS", "CS", "ADRC", "CS"],
+            "primary_exchange": ["XNAS", "XNYS", "XNAS", "XNYS", "XNAS"],
+            "cik": [None, None, None, None, None],
+            "active": [True, True, True, True, True],
+        }
+    )
+
+    client = httpx.Client(transport=httpx.MockTransport(blocked_handler))
+    with SecEdgarClient(settings, http_client=client, limiter=_fast_limiter()) as eclient:
+        enriched = eclient.enrich_tickers_with_sic(
+            tickers,
+            mapper,
+            cache_path=settings.cik_sic_cache_path,
+            overrides_path=PROJECT_ROOT / "config" / "ticker_industry_overrides.csv",
+            seed_path=PROJECT_ROOT / "config" / "sec_sic_seed.csv.gz",
+        )
+
+    rows = {r["symbol"]: r for r in enriched.to_dicts()}
+    assert rows["AAPL"]["industry"] == "Computer & Hardware"
+    assert rows["BRK.B"]["industry"] == "Insurance"
+    assert rows["SBUX"]["industry"] == "Restaurants & Food Service"
+    assert rows["TSM"]["industry"] == "Semiconductors"
+    assert rows["BRANDNEWIPO"]["industry"] == "Unclassified"
+    # Bundled seed should also initialize local cache cleanly for subsequent runs
+    assert settings.cik_sic_cache_path.exists()
 
 
 def test_alpaca_client_end_clamping_intraday_safety_and_pagination() -> None:

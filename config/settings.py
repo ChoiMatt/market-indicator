@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     site_dir: Path = PROJECT_ROOT / "site"
     sic_map_path: Path = PROJECT_ROOT / "config" / "sic_industry_map.csv"
     ticker_overrides_path: Path = PROJECT_ROOT / "config" / "ticker_industry_overrides.csv"
+    sec_sic_seed_path: Path = PROJECT_ROOT / "config" / "sec_sic_seed.csv.gz"
 
     # Analytics, Bootstrap & Health Guards
     min_price: float = 5.0
@@ -70,7 +71,10 @@ class Settings(BaseSettings):
     # Major US exchanges covered by consolidated SIP
     major_us_exchanges: tuple[str, ...] = ("XNYS", "XNAS", "XASE", "ARCX", "BATS", "IEXG")
 
-    @field_validator("data_dir", "site_dir", "sic_map_path", "ticker_overrides_path", mode="before")
+    @field_validator(
+        "data_dir", "site_dir", "sic_map_path", "ticker_overrides_path", "sec_sic_seed_path",
+        mode="before",
+    )
     @classmethod
     def _resolve_path(cls, value: str | Path) -> Path:
         p = Path(value)

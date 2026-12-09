@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import gzip
 import logging
 from pathlib import Path
 from typing import Any
@@ -67,7 +68,16 @@ class SecEdgarClient:
                 "SEC_USER_AGENT must contain an app name and contact email "
                 "(e.g., 'USMarketMonitor you@domain.com')."
             )
-        return {"User-Agent": ua, "Accept-Encoding": "gzip, deflate"}
+        if "example.com" in ua.lower():
+            logger.warning(
+                "SEC_USER_AGENT contains 'example.com'; SEC EDGAR may return 403 Forbidden. "
+                "Set SEC_USER_AGENT to a real contact email."
+            )
+        return {
+            "User-Agent": ua,
+            "Accept": "application/json",
+            "Accept-Encoding": "gzip, deflate",
+        }
 
     def fetch_company_tickers(self) -> dict[str, str]:
         """Return mapping from uppercase ticker variants -> 10-digit zero-padded CIK."""
@@ -156,6 +166,41 @@ class SecEdgarClient:
             overrides[sym] = (row["industry"].strip(), row["sector"].strip())
         return overrides
 
+    @staticmethod
+    def load_sic_seed(
+        seed_path: Path | None,
+    ) -> tuple[dict[str, str], dict[str, dict[str, Any]]]:
+        """Load bundled public SEC ticker->CIK and CIK->SIC seed table (`sec_sic_seed.csv.gz`)."""
+        if seed_path is None or not seed_path.exists():
+            return {}, {}
+
+        ticker_to_cik: dict[str, str] = {}
+        cik_to_sic: dict[str, dict[str, Any]] = {}
+        opener = gzip.open if seed_path.suffix == ".gz" else open
+        with opener(seed_path, "rt", encoding="utf-8", newline="") as fh:
+            reader = csv.DictReader(fh)
+            for row in reader:
+                sym = normalize_ticker_canonical(row.get("symbol") or "")
+                cik_raw = (row.get("cik") or "").strip()
+                sic_raw = (row.get("sic_code") or "").strip()
+                sic_desc = (row.get("sic_description") or "").strip() or None
+                cik = cik_raw.zfill(10) if cik_raw.isdigit() else None
+                sic_code = sic_raw.zfill(4) if sic_raw.isdigit() else None
+
+                if sym and cik:
+                    ticker_to_cik[sym] = cik
+                    for variant in edgar_ticker_candidates(sym):
+                        ticker_to_cik.setdefault(variant, cik)
+                if cik and cik not in cik_to_sic:
+                    cik_to_sic[cik] = {
+                        "cik": cik,
+                        "sic_code": sic_code,
+                        "sic_description": sic_desc,
+                        "entity_name": None,
+                        "fetched_at": "seed",
+                    }
+        return ticker_to_cik, cik_to_sic
+
     def enrich_tickers_with_sic(
         self,
         tickers_df: pl.DataFrame,
@@ -163,43 +208,104 @@ class SecEdgarClient:
         *,
         cache_path: Path | None = None,
         overrides_path: Path | None = None,
+        seed_path: Path | None = None,
+        use_default_seed: bool = True,
         checkpoint_every: int = 200,
     ) -> pl.DataFrame:
-        """Populate `cik`, `sic_code`, `sic_description`, `industry`, and `sector`."""
-        effective_cache_path = cache_path or self._settings.cik_sic_cache_path
-        effective_overrides_path = overrides_path if overrides_path is not None else self._settings.ticker_overrides_path
-        overrides = self.load_ticker_overrides(effective_overrides_path)
-        cache_df = self.load_cache(effective_cache_path)
-        cached_map: dict[str, dict[str, Any]] = {
-            row["cik"]: row for row in cache_df.to_dicts()
-        }
+        """Populate `cik`, `sic_code`, `sic_description`, `industry`, and `sector`.
 
-        # Step 1: Fill missing CIKs via SEC company_tickers.json (handles BRK.B <-> BRK-B)
-        edgar_ticker_to_cik = self.fetch_company_tickers()
+        Uses the bundled public SEC seed (`config/sec_sic_seed.csv.gz`) + local cache first,
+        then queries live SEC EDGAR only for unmapped/new tickers. If SEC EDGAR returns
+        403 Forbidden (common on GitHub Actions Azure IP ranges), degrades gracefully using
+        seeded/cached SIC codes and `ticker_industry_overrides.csv`.
+        """
+        effective_cache_path = cache_path or self._settings.cik_sic_cache_path
+        effective_overrides_path = (
+            overrides_path if overrides_path is not None else self._settings.ticker_overrides_path
+        )
+        effective_seed_path = (
+            seed_path
+            if seed_path is not None
+            else (self._settings.sec_sic_seed_path if use_default_seed else None)
+        )
+
+        overrides = self.load_ticker_overrides(effective_overrides_path)
+        seed_ticker_to_cik, seed_cik_map = self.load_sic_seed(effective_seed_path)
+
+        cache_df = self.load_cache(effective_cache_path)
+        cached_map: dict[str, dict[str, Any]] = dict(seed_cik_map)
+        for row in cache_df.to_dicts():
+            cached_map[row["cik"]] = row
+
         rows = tickers_df.to_dicts()
+
+        # Step 1a: Fill missing CIKs from bundled seed first (zero network calls)
         for row in rows:
             if not row.get("cik"):
                 for cand in edgar_ticker_candidates(row["symbol"]):
-                    if cand in edgar_ticker_to_cik:
-                        row["cik"] = edgar_ticker_to_cik[cand]
+                    if cand in seed_ticker_to_cik:
+                        row["cik"] = seed_ticker_to_cik[cand]
                         break
 
-        # Step 2: Query SEC EDGAR submissions only for uncached CIKs
-        missing_ciks = sorted(
-            {
-                row["cik"]
-                for row in rows
-                if row.get("cik") and row["cik"] not in cached_map
-            }
+        # Step 1b: Only call SEC company_tickers.json if some non-overridden tickers still lack CIK
+        need_cik_lookup = any(
+            not row.get("cik") and normalize_ticker_canonical(row["symbol"]) not in overrides
+            for row in rows
+        )
+        sec_blocked = False
+        if need_cik_lookup:
+            try:
+                edgar_ticker_to_cik = self.fetch_company_tickers()
+                for row in rows:
+                    if not row.get("cik"):
+                        for cand in edgar_ticker_candidates(row["symbol"]):
+                            if cand in edgar_ticker_to_cik:
+                                row["cik"] = edgar_ticker_to_cik[cand]
+                                break
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 403:
+                    sec_blocked = True
+                    logger.warning(
+                        "SEC EDGAR returned 403 Forbidden on company_tickers.json "
+                        "(common on cloud CI IPs or placeholder SEC_USER_AGENT); "
+                        "continuing with %d seeded/cached CIK->SIC entries + overrides.",
+                        len(cached_map),
+                    )
+                else:
+                    raise
+
+        # Step 2: Query SEC EDGAR submissions only for uncached CIKs (unless blocked)
+        missing_ciks = (
+            []
+            if sec_blocked
+            else sorted(
+                {
+                    row["cik"]
+                    for row in rows
+                    if row.get("cik") and row["cik"] not in cached_map
+                }
+            )
         )
         logger.info(
-            "CIK->SIC lookup: %d cached, %d new CIKs to fetch from SEC EDGAR.",
+            "CIK->SIC lookup: %d cached/seeded, %d new CIKs to fetch from SEC EDGAR.",
             len(cached_map),
             len(missing_ciks),
         )
         new_records: list[dict[str, Any]] = []
         for idx, cik in enumerate(missing_ciks, start=1):
-            rec = self.fetch_cik_sic(cik)
+            try:
+                rec = self.fetch_cik_sic(cik)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 403:
+                    logger.warning(
+                        "SEC EDGAR returned 403 Forbidden while fetching CIK %s (%d/%d); "
+                        "stopping live EDGAR lookups and using cached/seeded SIC map.",
+                        cik,
+                        idx,
+                        len(missing_ciks),
+                    )
+                    break
+                raise
             cached_map[cik] = rec
             new_records.append(rec)
             if idx % checkpoint_every == 0:
@@ -207,7 +313,7 @@ class SecEdgarClient:
                 self.save_cache(updated_df, effective_cache_path)
                 logger.info("Checkpointed SEC CIK->SIC cache (%d/%d).", idx, len(missing_ciks))
 
-        if new_records:
+        if new_records or (seed_cik_map and not effective_cache_path.exists()):
             updated_df = pl.DataFrame(list(cached_map.values()), schema=CACHE_SCHEMA)
             self.save_cache(updated_df, effective_cache_path)
 
