@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import json
 import logging
 import sys
 from pathlib import Path
@@ -27,8 +28,9 @@ from src.ingest.backfill import (
     sync_metadata,
 )
 from src.ingest.calendar_utils import (
-    is_in_et_time_range,
-    is_trading_day,
+    ET_TZ,
+    UTC_TZ,
+    latest_trading_day,
     now_et,
 )
 from src.ingest.demo_data import generate_demo_dataset
@@ -53,28 +55,63 @@ def _configure_logging(verbose: bool = False) -> None:
     )
 
 
+def _read_archived_summary(settings: Settings, session_date: dt.date) -> dict[str, object] | None:
+    summary_path = settings.reports_dir / session_date.isoformat() / "summary.json"
+    if not summary_path.exists():
+        return None
+    try:
+        return json.loads(summary_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
 def _should_skip_scheduled_run(
     mode: str,
     *,
+    settings: Settings | None = None,
     current_et: dt.datetime | None = None,
 ) -> tuple[bool, str]:
-    """DST-safe, jitter-tolerant, and NYSE-holiday-safe guard for dual-cron GitHub Actions runs.
+    """State-based idempotent schedule guard immune to multi-hour GitHub Actions cron delays.
 
-    Uses asymmetric forward-tolerant windows so off-DST triggers (15:25 EST / 20:30 EST)
-    are always skipped while up to ~50 minutes of GitHub Actions cron queue delay is accepted:
-    - `prelim`: 16:18–17:15 ET (strictly after Alpaca's 16:16 ET SIP settlement)
-    - `eod`:    21:20–22:20 ET (after post-market settlement & ~21:00 ET FRED SP500)
+    Determines the latest SIP-settled NYSE trading session (`session_close + 16m`) and
+    checks whether that session is already published in `data/outputs/reports/`:
+    - Off-DST early `prelim` (15:25 EST) resolves to yesterday (already published -> skips).
+    - Off-DST early `eod` (20:37 EST) waits until 21:15 ET on `target_day` for FRED `SP500`.
+    - Duplicate DST triggers skip cleanly once `target_day` is already published at that stage.
+    - Multi-hour delayed crons (even 8+ hours late the next morning!) still execute and deploy
+      because `target_day` is settled and not yet published at the requested stage.
     """
-    now = current_et if current_et is not None else now_et()
-    if mode in ("prelim", "eod"):
-        target_day = now.date()
-        if not is_trading_day(target_day):
-            return True, f"{target_day} is not an open NYSE trading session."
-        if mode == "prelim" and not is_in_et_time_range(16, 18, 17, 15, current_et=now):
-            return True, f"Current ET time {now:%H:%M} outside 16:18–17:15 ET prelim window."
-        if mode == "eod" and not is_in_et_time_range(21, 20, 22, 20, current_et=now):
-            return True, f"Current ET time {now:%H:%M} outside 21:20–22:20 ET EOD window."
-    return False, "ok"
+    cfg = settings or get_settings()
+    now = current_et.astimezone(ET_TZ) if current_et is not None else now_et()
+    if mode not in ("prelim", "eod"):
+        return False, "ok"
+
+    now_utc = now.astimezone(UTC_TZ)
+    target_day = latest_trading_day(now_utc=now_utc, require_sip_settled=True)
+    existing = _read_archived_summary(cfg, target_day)
+
+    if mode == "prelim":
+        if existing is not None:
+            stage = "prelim" if existing.get("is_prelim") else "final EOD"
+            return True, f"Session {target_day} already published ({stage})."
+        return False, f"Session {target_day} is SIP-settled and not yet published."
+
+    # mode == "eod": wait until 21:15 ET on the session date so FRED SP500 & settlements clear;
+    # if delayed past midnight onto the next calendar day (`now.date() > target_day`), run immediately.
+    if now.date() == target_day and (now.hour < 21 or (now.hour == 21 and now.minute < 15)):
+        return (
+            True,
+            f"Waiting until 21:15 ET for EOD settlement & FRED SP500 (now {now:%H:%M} ET on {target_day}).",
+        )
+
+    if existing is not None:
+        is_prelim = bool(existing.get("is_prelim", False))
+        market_info = existing.get("market") if isinstance(existing.get("market"), dict) else {}
+        sp500_is_proxy = bool(market_info.get("sp500_is_proxy", False))
+        if not is_prelim and not sp500_is_proxy:
+            return True, f"Session {target_day} already published as final EOD with official S&P 500."
+
+    return False, f"Session {target_day} ready for final EOD reconciliation."
 
 
 def run_analytics_and_render(
@@ -143,9 +180,16 @@ def run_analytics_and_render(
     available_dates = (
         daily_breadth_new.filter(pl.col("date") <= as_of)["date"].sort().to_list()
     )
+    existing_archive = set(list_archived_report_dates(settings.reports_dir))
     n_render = max(1, int(render_history))
-    render_dates = available_dates[-n_render:]
-    ind_dates = available_dates[-(n_render + industry_streak_days) :]
+    if n_render == 1 and existing_archive:
+        # Self-heal any missed sessions (up to 5) between last archived date and `as_of`
+        last_archived = dt.date.fromisoformat(max(existing_archive))
+        missed = [d for d in available_dates if last_archived < d <= as_of]
+        render_dates = missed[-5:] if missed else [as_of]
+    else:
+        render_dates = available_dates[-n_render:]
+    ind_dates = available_dates[-(len(render_dates) + industry_streak_days) :]
 
     industry_hist, snapshots_by_date = compute_industry_snapshots(
         all_bars,
@@ -166,7 +210,6 @@ def run_analytics_and_render(
         )
 
     # Pre-compute complete archive date list so every newly rendered page's dropdown lists all dates
-    existing_archive = set(list_archived_report_dates(settings.reports_dir))
     all_archive_dates = sorted(
         existing_archive | {d.isoformat() for d in render_dates},
         reverse=True,
@@ -296,7 +339,7 @@ def main(argv: list[str] | None = None) -> int:
     settings = get_settings()
 
     if args.check_schedule:
-        should_skip, reason = _should_skip_scheduled_run(args.mode)
+        should_skip, reason = _should_skip_scheduled_run(args.mode, settings=settings)
         if should_skip:
             logger.info("Schedule guard skipped `%s`: %s", args.mode, reason)
             return 0

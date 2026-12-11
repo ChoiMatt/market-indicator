@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -328,7 +329,7 @@ def test_partitioned_parquet_upsert_and_duckdb_query(tmp_path: Path) -> None:
     assert queried.filter(pl.col("date") == dt.date(2026, 1, 2))["close"].to_list() == [206.5]
 
 
-def test_calendar_holidays_and_dst_schedule_window() -> None:
+def test_calendar_holidays_and_dst_schedule_window(tmp_path: Path) -> None:
     assert is_trading_day(dt.date(2026, 12, 25)) is False
     assert is_trading_day(dt.date(2026, 12, 24)) is True
 
@@ -341,21 +342,47 @@ def test_calendar_holidays_and_dst_schedule_window() -> None:
     assert is_within_et_window(16, 20, current_et=dt.datetime(2026, 11, 20, 16, 25, tzinfo=et)) is True
     assert is_within_et_window(16, 20, current_et=dt.datetime(2026, 11, 20, 15, 20, tzinfo=et)) is False
     assert is_within_et_window(21, 30, current_et=dt.datetime(2026, 11, 20, 21, 32, tzinfo=et)) is True
-
-    # Asymmetric forward-tolerant jitter guard (16:18-17:15 ET prelim; 21:20-22:20 ET eod)
-    assert is_in_et_time_range(16, 18, 17, 15, current_et=dt.datetime(2026, 11, 20, 16, 17, tzinfo=et)) is False
     assert is_in_et_time_range(16, 18, 17, 15, current_et=dt.datetime(2026, 11, 20, 16, 18, tzinfo=et)) is True
-    assert is_in_et_time_range(16, 18, 17, 15, current_et=dt.datetime(2026, 11, 20, 17, 12, tzinfo=et)) is True
     assert is_in_et_time_range(16, 18, 17, 15, current_et=dt.datetime(2026, 11, 20, 17, 16, tzinfo=et)) is False
 
-    # Schedule guard: rejects off-DST (15:25 EST / 20:30 EST) and holidays; accepts up to 50m queue jitter
-    assert _should_skip_scheduled_run("prelim", current_et=dt.datetime(2026, 12, 9, 15, 25, tzinfo=et))[0] is True
-    assert _should_skip_scheduled_run("prelim", current_et=dt.datetime(2026, 12, 9, 16, 25, tzinfo=et))[0] is False
-    assert _should_skip_scheduled_run("prelim", current_et=dt.datetime(2026, 12, 9, 17, 14, tzinfo=et))[0] is False
-    assert _should_skip_scheduled_run("prelim", current_et=dt.datetime(2026, 12, 9, 17, 25, tzinfo=et))[0] is True
-    assert _should_skip_scheduled_run("eod", current_et=dt.datetime(2026, 12, 9, 20, 30, tzinfo=et))[0] is True
-    assert _should_skip_scheduled_run("eod", current_et=dt.datetime(2026, 12, 9, 21, 30, tzinfo=et))[0] is False
-    assert _should_skip_scheduled_run("eod", current_et=dt.datetime(2026, 12, 9, 22, 18, tzinfo=et))[0] is False
-    assert _should_skip_scheduled_run("eod", current_et=dt.datetime(2026, 12, 9, 22, 25, tzinfo=et))[0] is True
-    # Christmas Day 2026 (NYSE closed) must always skip
-    assert _should_skip_scheduled_run("prelim", current_et=dt.datetime(2026, 12, 25, 16, 25, tzinfo=et))[0] is True
+    # State-based idempotent schedule guard tests
+    settings = Settings(data_dir=tmp_path / "data", site_dir=tmp_path / "site")
+
+    def _write_summary(d: dt.date, *, is_prelim: bool, is_proxy: bool = False) -> None:
+        rdir = settings.reports_dir / d.isoformat()
+        rdir.mkdir(parents=True, exist_ok=True)
+        (rdir / "summary.json").write_text(
+            json.dumps({"date": d.isoformat(), "is_prelim": is_prelim, "market": {"sp500_is_proxy": is_proxy}}),
+            encoding="utf-8",
+        )
+
+    # Prior trading day 2026-12-08 is already published as final EOD
+    _write_summary(dt.date(2026, 12, 8), is_prelim=False, is_proxy=False)
+
+    # 1. Off-DST early prelim (15:25 EST on Dec 9) resolves to Dec 8 (already published) -> SKIP
+    assert _should_skip_scheduled_run("prelim", settings=settings, current_et=dt.datetime(2026, 12, 9, 15, 25, tzinfo=et))[0] is True
+    # 2. On-time prelim (16:19 EST on Dec 9) -> Dec 9 not published -> RUN
+    assert _should_skip_scheduled_run("prelim", settings=settings, current_et=dt.datetime(2026, 12, 9, 16, 19, tzinfo=et))[0] is False
+    # 3. 8-hour-delayed prelim (00:30 EST next morning Dec 10, still before Dec 10 close) -> RUN!
+    assert _should_skip_scheduled_run("prelim", settings=settings, current_et=dt.datetime(2026, 12, 10, 5, 26, tzinfo=et))[0] is False
+
+    # Mark Dec 9 prelim published (with SPY proxy)
+    _write_summary(dt.date(2026, 12, 9), is_prelim=True, is_proxy=True)
+    # 4. Duplicate prelim cron -> SKIP
+    assert _should_skip_scheduled_run("prelim", settings=settings, current_et=dt.datetime(2026, 12, 9, 17, 25, tzinfo=et))[0] is True
+    # 5. Off-DST early EOD (20:37 EST on Dec 9, before 21:15 ET FRED window) -> SKIP
+    assert _should_skip_scheduled_run("eod", settings=settings, current_et=dt.datetime(2026, 12, 9, 20, 37, tzinfo=et))[0] is True
+    # 6. On-time EOD (21:37 EST on Dec 9) -> RUN to upgrade prelim to final EOD
+    assert _should_skip_scheduled_run("eod", settings=settings, current_et=dt.datetime(2026, 12, 9, 21, 37, tzinfo=et))[0] is False
+    # 7. 8-hour-delayed EOD (05:26 EST next morning Dec 10, matching real GitHub Actions backlog!) -> RUN!
+    assert _should_skip_scheduled_run("eod", settings=settings, current_et=dt.datetime(2026, 12, 10, 5, 26, tzinfo=et))[0] is False
+
+    # Mark Dec 9 final EOD published with official FRED close
+    _write_summary(dt.date(2026, 12, 9), is_prelim=False, is_proxy=False)
+    # 8. Duplicate EOD cron (even next morning) -> SKIP cleanly
+    assert _should_skip_scheduled_run("eod", settings=settings, current_et=dt.datetime(2026, 12, 10, 5, 57, tzinfo=et))[0] is True
+
+    # 9. Christmas Day 2026 (NYSE closed): Dec 24 already published -> BOTH prelim and eod SKIP
+    _write_summary(dt.date(2026, 12, 24), is_prelim=False, is_proxy=False)
+    assert _should_skip_scheduled_run("prelim", settings=settings, current_et=dt.datetime(2026, 12, 25, 16, 25, tzinfo=et))[0] is True
+    assert _should_skip_scheduled_run("eod", settings=settings, current_et=dt.datetime(2026, 12, 25, 21, 37, tzinfo=et))[0] is True

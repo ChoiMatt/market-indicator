@@ -2,15 +2,16 @@ name: US Market Breadth & Industry Momentum Monitor
 
 on:
   schedule:
-    # Pass 1 — Fast Post-Close Prelim (16:20 ET)
-    # Dual UTC triggers handle EDT (UTC-4) & EST (UTC-5); `--check-schedule` exits cleanly on mismatch.
-    - cron: "25 20 * * 1-5"  # 16:25 EDT
-    - cron: "25 21 * * 1-5"  # 16:25 EST
-    # Pass 2 — Evening EOD Reconciliation (21:30 ET: post-settlement + keyless FRED SP500 print)
-    - cron: "30 1 * * 2-6"   # 21:30 EDT (Mon-Fri evening)
-    - cron: "30 2 * * 2-6"   # 21:30 EST (Mon-Fri evening)
+    # Pass 1 — Fast Post-Close Prelim (16:19 ET; odd minute reduces GitHub Actions queue contention)
+    # Dual UTC triggers handle EDT (UTC-4) & EST (UTC-5); state-based `--check-schedule` skips
+    # early/duplicate runs and still runs even if GitHub Actions delays a cron by many hours.
+    - cron: "19 20 * * 1-5"  # 16:19 EDT
+    - cron: "19 21 * * 1-5"  # 16:19 EST
+    # Pass 2 — Evening EOD Reconciliation (21:37 ET: post-settlement + keyless FRED SP500 print)
+    - cron: "37 1 * * 2-6"   # 21:37 EDT (Mon-Fri evening)
+    - cron: "37 2 * * 2-6"   # 21:37 EST (Mon-Fri evening)
     # Weekly Sunday Refresh (Nasdaq Trader + incremental EDGAR SIC + 140d split refresh)
-    - cron: "0 14 * * 0"
+    - cron: "13 14 * * 0"
 
   workflow_dispatch:
     inputs:
@@ -94,9 +95,9 @@ jobs:
           else
             CRON="${{ github.event.schedule }}"
             case "$CRON" in
-              "25 20 * * 1-5"|"25 21 * * 1-5") MODE="prelim" ;;
-              "30 1 * * 2-6"|"30 2 * * 2-6")   MODE="eod" ;;
-              "0 14 * * 0")                    MODE="weekly-refresh" ;;
+              "19 20 * * 1-5"|"19 21 * * 1-5") MODE="prelim" ;;
+              "37 1 * * 2-6"|"37 2 * * 2-6")   MODE="eod" ;;
+              "13 14 * * 0")                   MODE="weekly-refresh" ;;
               *)                               MODE="eod" ;;
             esac
             CHECK_FLAG="--check-schedule"
@@ -143,7 +144,7 @@ jobs:
           fi
 
       - name: Persist Parquet snapshot back to GitHub Release (data-latest)
-        if: steps.resolve_mode.outputs.mode != 'demo'
+        if: steps.resolve_mode.outputs.mode != 'demo' && (steps.pipeline.outputs.has_site == 'true' || steps.resolve_mode.outputs.mode == 'weekly-refresh')
         run: |
           if [ -d data ] && [ "$(ls -A data)" ]; then
             tar -czf data-latest.tar.gz data/
