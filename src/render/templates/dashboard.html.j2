@@ -176,6 +176,9 @@
     .cf-ext-high { background: #15803d !important; color: #ffffff !important; font-weight: 700; }
     .cf-atr-over { background: #92400e !important; color: #ffffff !important; font-weight: 700; }
     .cf-atr-under { background: #1d4ed8 !important; color: #ffffff !important; font-weight: 700; }
+    .cf-spread-pullback { background: rgba(14, 116, 144, 0.16) !important; color: #0e7490 !important; font-weight: 700; }
+    .cf-spread-surge { background: var(--amber-bg) !important; color: var(--amber-text) !important; font-weight: 700; }
+    [data-theme="dark"] .cf-spread-pullback { background: rgba(34, 211, 238, 0.22) !important; color: #67e8f9 !important; }
     .pos { color: var(--green-dark); font-weight: 600; }
     .neg { color: var(--red-dark); font-weight: 600; }
     .muted { color: var(--muted); }
@@ -223,6 +226,68 @@
     .pill-fading { background: var(--red-bg); color: var(--red-dark); }
     .pill-turnaround { background: #ccfbf1; color: #0f766e; }
     .pill-neutral { background: var(--bg); color: var(--muted); border: 1px solid var(--border); }
+    .pill-buy { background: #15803d; color: #ffffff; font-weight: 700; }
+    .pill-watch { background: #0f766e; color: #ffffff; font-weight: 600; }
+    .pill-caution { background: var(--amber-bg); color: var(--amber-text); font-weight: 700; }
+    .pill-avoid { background: #991b1b; color: #ffffff; font-weight: 700; }
+    .regime-banner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 11px 14px;
+      border-radius: 9px;
+      margin-bottom: 12px;
+      border: 1px solid var(--border);
+      font-size: 0.83rem;
+    }
+    .regime-buy { background: var(--green-soft); border-color: rgba(22, 163, 74, 0.35); }
+    .regime-caution { background: var(--amber-bg); border-color: rgba(217, 119, 6, 0.35); }
+    .regime-neutral { background: var(--bg); }
+    .radar-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .radar-box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 12px;
+      font-size: 0.8rem;
+    }
+    .radar-box-title {
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      margin-bottom: 5px;
+    }
+    .etf-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      margin: 2px 4px 2px 0;
+      border-radius: 6px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      background: var(--card);
+      border: 1px solid var(--border);
+    }
+    .stock-chip {
+      display: inline-block;
+      padding: 1px 6px;
+      margin: 1px 3px 1px 0;
+      border-radius: 5px;
+      font-size: 0.73rem;
+      font-weight: 600;
+      background: var(--bg);
+      border: 1px solid var(--border);
+    }
     .two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 14px; }
     .two-col > div { min-width: 0; }
     .chart-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin-bottom: 20px; }
@@ -319,7 +384,7 @@
       <div class="kpi-card">
         <div class="kpi-label">Breadth (&gt;20D / &gt;50D)</div>
         <div class="kpi-value">{{ latest.pct_20d_fmt }} / {{ latest.pct_50d_fmt }}</div>
-        <div class="kpi-sub">股票總數 U<sub>breadth</sub>: {{ latest.breadth_n_fmt }}</div>
+        <div class="kpi-sub">Spread: <strong class="{{ latest.breadth_spread_cls }}" style="padding:0 4px;border-radius:4px;">{{ latest.breadth_spread_fmt }}</strong> &middot; U<sub>breadth</sub>: {{ latest.breadth_n_fmt }}</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">SPY / QQQ ATR Ext</div>
@@ -356,6 +421,7 @@
               <th>10d Ratio</th>
               <th>% &gt; 20D</th>
               <th>% &gt; 50D</th>
+              <th title="Breadth Spread = (% > 20D) - (% > 50D)">Spread</th>
               <th>SPY ATR</th>
               <th>QQQ ATR</th>
               <th>MLT N</th>
@@ -374,6 +440,7 @@
                 <td class="{{ row.ratio_10d_cls }}">{{ row.ratio_10d_fmt }}</td>
                 <td class="{{ row.pct_20d_cls }}">{{ row.pct_20d_fmt }}</td>
                 <td class="{{ row.pct_50d_cls }}">{{ row.pct_50d_fmt }}</td>
+                <td class="{{ row.breadth_spread_cls }}">{{ row.breadth_spread_fmt }}</td>
                 <td class="{{ row.spy_atr_cls }}">{{ row.spy_atr_fmt }}</td>
                 <td class="{{ row.qqq_atr_cls }}">{{ row.qqq_atr_fmt }}</td>
                 <td>{{ row.mlt_n_fmt }}</td>
@@ -418,6 +485,111 @@
         </div>
       </section>
     </div>
+
+    {% if swing_radar %}
+    <!-- Sector Swing Radar (10Y-Validated ETF Playbook) -->
+    <section class="section" id="sectorSwingRadar">
+      <div class="section-head">
+        <h2>Sector Swing Radar &middot; 10Y-Validated ETF Playbook (2017&ndash;2026)</h2>
+        <div class="section-meta">
+          Market Spread: <strong>{{ swing_radar.breadth_spread_fmt }} pp</strong> &middot;
+          SPDR Sector ETFs (XLK&ndash;XLU) + Layer-2 L2D Stock Candidates
+        </div>
+      </div>
+
+      <div class="regime-banner regime-{{ swing_radar.regime_tone }}">
+        <div>
+          <strong>Market Swing Regime: {{ swing_radar.regime_label }}</strong>
+          <div style="margin-top:2px;color:var(--muted);">{{ swing_radar.regime_guidance }}</div>
+        </div>
+      </div>
+
+      <div class="radar-strip">
+        <div class="radar-box">
+          <div class="radar-box-title">Active Buy Triggers (10Y Validated)</div>
+          {% if swing_radar.active_buys %}
+            {% for b in swing_radar.active_buys %}
+              <span class="etf-chip"><span class="pos">{{ b.etf }}</span> {{ b.sector }} &middot; {{ b.signal|replace('BUY: ', '') }}</span>
+            {% endfor %}
+          {% else %}
+            <span class="muted">None today &mdash; hold core / wait for Early Turnaround or Oversold Flush.</span>
+          {% endif %}
+        </div>
+        <div class="radar-box">
+          <div class="radar-box-title">Early Rotation Watchlist</div>
+          {% if swing_radar.watches %}
+            {% for w in swing_radar.watches %}
+              <span class="etf-chip"><strong>{{ w.etf }}</strong> {{ w.sector }} (pace {{ w.pace_fmt }})</span>
+            {% endfor %}
+          {% else %}
+            <span class="muted">No emerging rotation alerts today.</span>
+          {% endif %}
+        </div>
+        <div class="radar-box">
+          <div class="radar-box-title">Caution / Hard Avoid (Do Not Chase)</div>
+          {% if swing_radar.caution_avoids %}
+            {% for c in swing_radar.caution_avoids %}
+              <span class="etf-chip"><span class="neg">{{ c.etf }}</span> {{ c.sector }} &middot; {{ c.signal|replace('AVOID: ', '')|replace('CAUTION: ', '') }}</span>
+            {% endfor %}
+          {% else %}
+            <span class="muted">No crowded exhaustion or Defensive Illusion warnings today.</span>
+          {% endif %}
+        </div>
+      </div>
+
+      <div class="table-wrap-full">
+        <table id="swingRadarTable">
+          <thead>
+            <tr>
+              <th class="left">ETF / Sector</th>
+              <th>Lift</th>
+              <th>63d Med</th>
+              <th>Pace</th>
+              <th>Sec &gt;20D</th>
+              <th title="Sector internal breadth spread = (%>20D) - (%>50D)">Sec Spread</th>
+              <th class="left">Archetype</th>
+              <th class="left">Swing Signal</th>
+              <th class="left" title="Layer-2 L2D filter: Close >= $15, 20d Med $Vol >= $20M, 63d < +15%, 21d > 0%, 5d > 0%, Close > 20 SMA, ranked by stock pace">Top L2D Stock Picks</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for r in swing_radar.rows %}
+              <tr>
+                <td class="left">
+                  <strong>{{ r.etf }}</strong>
+                  <span class="muted" style="font-size:0.76rem;">&middot; {{ r.sector }}</span>
+                </td>
+                <td>{{ r.lift_fmt }}</td>
+                <td class="{{ r.med_63d_cls }}">{{ r.med_63d_fmt }}</td>
+                <td class="{{ r.pace_cls }}">{{ r.pace_fmt }}</td>
+                <td>{{ r.sec_pct_20d_fmt }}</td>
+                <td class="{{ r.sec_spread_cls }}">{{ r.sec_spread_fmt }}</td>
+                <td class="left"><span class="pill {{ r.archetype_cls }}">{{ r.archetype }}</span></td>
+                <td class="left" title="{{ r.signal_note }}"><span class="pill {{ r.signal_cls }}">{{ r.signal_tag }}</span></td>
+                <td class="left" style="white-space:normal;min-width:190px;">
+                  {% if r.stock_candidates %}
+                    {% for s in r.stock_candidates %}
+                      <span class="stock-chip" title="{{ s.symbol }} {{ s.close_fmt }} | 21d {{ s.ret_21d_fmt }} | pace {{ s.pace_fmt }}">{{ s.symbol }} <span class="pos">{{ s.pace_fmt }}</span></span>
+                    {% endfor %}
+                  {% else %}
+                    <span class="muted">&mdash;</span>
+                  {% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="footer-note">
+        <strong>10Y SPDR ETF Backtest Reference (2017&ndash;2026, next-open entry, 10 bps RT):</strong>
+        <code>Early Turnaround</code> (21d, n=115, t=+3.28, 64% WR, +0.67% &alpha; vs SPY, Max DD &minus;15.8%) &middot;
+        <code>Oversold Flush Top-Lift</code> (21d, n=111, t=+2.59, 64% WR, +0.35% &alpha;) &middot;
+        <code>SPY Core + 2-Signal Overlay</code> (+16.89% vs +13.83% SPY CAGR, t=+3.63).
+        Default to the Sector ETF for best Sharpe/drawdown; optional Layer-2 <code>L2D</code> stocks filter for liquid uncrowded turnarounds (Close &ge; $15, 20d med $Vol &ge; $20M, 63d &lt; +15%, 21d &gt; 0%, 5d &gt; 0%, Close &gt; 20 SMA).
+      </div>
+    </section>
+    {% endif %}
 
     <!-- Section 4: Industry Momentum — Level Table -->
     <section class="section">

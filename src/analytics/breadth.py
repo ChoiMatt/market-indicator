@@ -94,6 +94,7 @@ def compute_daily_breadth(
                 "ratio_10d": pl.Float64,
                 "pct_above_20d": pl.Float64,
                 "pct_above_50d": pl.Float64,
+                "breadth_spread": pl.Float64,
                 "breadth_universe_n": pl.Int64,
                 "spy_close": pl.Float64,
                 "spy_atr_ext": pl.Float64,
@@ -143,7 +144,9 @@ def compute_daily_breadth(
     )
 
     # 10-Day Ratio = sum_{k=0..9} UP4%_{t-k} / sum_{k=0..9} DN4%_{t-k}
+    # Breadth Spread = (% > 20D) - (% > 50D)
     breadth_daily = breadth_daily.with_columns(
+        (pl.col("pct_above_20d") - pl.col("pct_above_50d")).alias("breadth_spread"),
         pl.col("up_4pct").rolling_sum(window_size=10, min_samples=10).alias("sum_up_10d"),
         pl.col("dn_4pct").rolling_sum(window_size=10, min_samples=10).alias("sum_dn_10d"),
     ).with_columns(
@@ -248,6 +251,7 @@ def compute_daily_breadth(
             "ratio_10d",
             "pct_above_20d",
             "pct_above_50d",
+            "breadth_spread",
             "breadth_universe_n",
             "spy_close",
             "spy_atr_ext",

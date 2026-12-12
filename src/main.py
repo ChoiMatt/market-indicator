@@ -19,6 +19,7 @@ from src.analytics.breadth import (
 )
 from src.analytics.features import compute_stock_features
 from src.analytics.industry import compute_industry_snapshots
+from src.analytics.swing_radar import compute_sector_swing_radar
 from src.ingest.backfill import (
     fetch_daily_update,
     reclassify_local_tickers,
@@ -222,10 +223,19 @@ def run_analytics_and_render(
         if snap is None:
             continue
         is_latest_day = d == as_of
+        breadth_upto_d = daily_breadth_full.filter(pl.col("date") <= d)
+        radar = compute_sector_swing_radar(
+            features_df,
+            tickers_df,
+            breadth_upto_d,
+            d,
+            settings=settings,
+        )
         html, summary = render_dashboard_html(
-            daily_breadth_full.filter(pl.col("date") <= d),
+            breadth_upto_d,
             bands,
             snap,
+            swing_radar=radar,
             settings=settings,
             is_prelim=is_prelim if is_latest_day else False,
             run_mode=run_mode,

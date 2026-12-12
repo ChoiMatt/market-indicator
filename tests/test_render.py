@@ -40,6 +40,9 @@ def test_formatting_avoids_signed_zero_and_red_1_00_ratio() -> None:
     )
     assert row["ratio_10d_fmt"] == "1.00"
     assert row["ratio_10d_cls"] == ""
+    # 44.3 - 30.9 = +13.4 (>= +8 -> surge highlight)
+    assert row["breadth_spread_fmt"] == "+13.4"
+    assert row["breadth_spread_cls"] == "cf-spread-surge"
 
 
 def test_end_to_end_demo_pipeline_and_html_dashboard(tmp_path: Path) -> None:
@@ -83,6 +86,9 @@ def test_end_to_end_demo_pipeline_and_html_dashboard(tmp_path: Path) -> None:
         "archiveBanner",
         'value="Broad Leader"',
         'value="Lagging Industry"',
+        "Sector Swing Radar",
+        'id="swingRadarTable"',
+        "XLK",
     ):
         assert required_fragment in html, f"Missing expected dashboard section/content: {required_fragment}"
     assert ">-0.0%<" not in html
@@ -91,6 +97,9 @@ def test_end_to_end_demo_pipeline_and_html_dashboard(tmp_path: Path) -> None:
     summary = json.loads((settings.site_dir / "summary.json").read_text(encoding="utf-8"))
     assert summary["date"] == as_of.isoformat()
     assert summary["market"]["breadth_universe_n"] >= 1500
+    assert summary["market"]["breadth_spread"] is not None
+    assert summary["swing_radar"] is not None
+    assert len(summary["swing_radar"]["sectors"]) >= 1
     assert summary["industry_summary"]["eligible_count"] >= 30
     assert summary["industry_summary"]["correlation_r"] is not None
 

@@ -16,6 +16,7 @@ import polars as pl
 from config.settings import Settings
 from src.analytics.breadth import MliPercentileBands
 from src.analytics.industry import IndustrySnapshot
+from src.analytics.swing_radar import SectorSwingRadarSnapshot
 from src.render.charts import (
     build_mli_chart_html,
     build_pulse_chart_html,
@@ -122,6 +123,18 @@ def _breadth_row_view(row: dict[str, Any]) -> dict[str, Any]:
     else:
         p50_cls = ""
 
+    b_spread = row.get("breadth_spread")
+    if b_spread is None and p20 is not None and p50 is not None:
+        b_spread = float(p20) - float(p50)
+    if b_spread is None:
+        spread_cls = ""
+    elif float(b_spread) <= -8.0:
+        spread_cls = "cf-spread-pullback"
+    elif float(b_spread) >= 8.0:
+        spread_cls = "cf-spread-surge"
+    else:
+        spread_cls = ""
+
     def _atr_cls(v: float | None) -> str:
         if v is None:
             return ""
@@ -157,6 +170,8 @@ def _breadth_row_view(row: dict[str, Any]) -> dict[str, Any]:
         "pct_20d_cls": p20_cls,
         "pct_50d_fmt": _fmt_num(p50, 1, "%"),
         "pct_50d_cls": p50_cls,
+        "breadth_spread_fmt": _fmt_num(b_spread, 1, signed=True),
+        "breadth_spread_cls": spread_cls,
         "spy_atr_fmt": _fmt_num(spy_atr, 2, signed=True),
         "spy_atr_cls": _atr_cls(spy_atr),
         "qqq_atr_fmt": _fmt_num(qqq_atr, 2, signed=True),
@@ -259,6 +274,75 @@ def _format_direction_row(rec: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _swing_signal_pill_cls(signal_tag: str) -> str:
+    if signal_tag.startswith("BUY:"):
+        return "pill-buy"
+    if signal_tag.startswith("WATCH:"):
+        return "pill-watch"
+    if signal_tag.startswith("AVOID:"):
+        return "pill-avoid"
+    if signal_tag.startswith("CAUTION:"):
+        return "pill-caution"
+    return "pill-neutral"
+
+
+def _format_swing_radar_view(radar: SectorSwingRadarSnapshot | None) -> dict[str, Any] | None:
+    if radar is None or not radar.rows:
+        return None
+    rows_view: list[dict[str, Any]] = []
+    for r in radar.rows:
+        rows_view.append(
+            {
+                "sector": r.sector,
+                "etf": r.etf,
+                "base_n": r.base_n,
+                "lift_fmt": f"{r.lift:.2f}x",
+                "med_63d_fmt": _fmt_pct_ratio(r.med_63d),
+                "med_63d_cls": _sign_cls(r.med_63d, digits=1, is_pct_ratio=True),
+                "pace_fmt": _fmt_pct_ratio(r.pace),
+                "pace_cls": _sign_cls(r.pace, digits=1, is_pct_ratio=True),
+                "sec_pct_20d_fmt": _fmt_num(r.sec_pct_20d, 1, "%"),
+                "sec_spread_fmt": _fmt_num(r.sec_breadth_spread, 1, signed=True),
+                "sec_spread_cls": _sign_cls(r.sec_breadth_spread, digits=1),
+                "archetype": r.archetype,
+                "archetype_cls": _archetype_pill_cls(r.archetype),
+                "signal_tag": r.signal_tag,
+                "signal_cls": _swing_signal_pill_cls(r.signal_tag),
+                "signal_note": r.signal_note,
+                "is_actionable": r.signal_tag.startswith(("BUY:", "WATCH:")),
+                "stock_candidates": [
+                    {
+                        "symbol": s.symbol,
+                        "close_fmt": f"${s.close:.2f}",
+                        "pace_fmt": _fmt_pct_ratio(s.stock_pace),
+                        "ret_21d_fmt": _fmt_pct_ratio(s.ret_21d),
+                    }
+                    for s in r.stock_candidates
+                ],
+            }
+        )
+    return {
+        "regime_code": radar.market_regime_code,
+        "regime_label": radar.market_regime_label,
+        "regime_guidance": radar.market_regime_guidance,
+        "regime_tone": radar.market_regime_tone,
+        "breadth_spread_fmt": _fmt_num(radar.breadth_spread, 1, signed=True),
+        "active_buys": [
+            {"etf": r.etf, "sector": r.sector, "signal": r.signal_tag, "pace_fmt": _fmt_pct_ratio(r.pace)}
+            for r in radar.active_buy_rows
+        ],
+        "watches": [
+            {"etf": r.etf, "sector": r.sector, "signal": r.signal_tag, "pace_fmt": _fmt_pct_ratio(r.pace)}
+            for r in radar.watch_rows
+        ],
+        "caution_avoids": [
+            {"etf": r.etf, "sector": r.sector, "signal": r.signal_tag}
+            for r in radar.caution_avoid_rows
+        ],
+        "rows": rows_view,
+    }
+
+
 def list_archived_report_dates(
     reports_dir: Path,
     *,
@@ -280,6 +364,7 @@ def render_dashboard_html(
     bands: MliPercentileBands,
     snapshot: IndustrySnapshot,
     *,
+    swing_radar: SectorSwingRadarSnapshot | None = None,
     settings: Settings | None = None,
     is_prelim: bool = False,
     run_mode: str = "eod",
@@ -364,7 +449,14 @@ def render_dashboard_html(
         unclassified_med_fmt=_fmt_pct_ratio(snapshot.unclassified_med_63d),
         corr_r_fmt=corr_r_fmt,
         low_corr_warning=low_corr_warning,
+        swing_radar=_format_swing_radar_view(swing_radar),
     )
+
+    latest_p20 = latest_dict.get("pct_above_20d")
+    latest_p50 = latest_dict.get("pct_above_50d")
+    latest_b_spread = latest_dict.get("breadth_spread")
+    if latest_b_spread is None and latest_p20 is not None and latest_p50 is not None:
+        latest_b_spread = float(latest_p20) - float(latest_p50)
 
     summary = {
         "date": snapshot.date.isoformat(),
@@ -378,8 +470,9 @@ def render_dashboard_html(
             "up_4pct": int(latest_dict.get("up_4pct") or 0),
             "dn_4pct": int(latest_dict.get("dn_4pct") or 0),
             "ratio_10d": latest_dict.get("ratio_10d"),
-            "pct_above_20d": latest_dict.get("pct_above_20d"),
-            "pct_above_50d": latest_dict.get("pct_above_50d"),
+            "pct_above_20d": latest_p20,
+            "pct_above_50d": latest_p50,
+            "breadth_spread": round(float(latest_b_spread), 2) if latest_b_spread is not None else None,
             "breadth_universe_n": int(latest_dict.get("breadth_universe_n") or 0),
             "spy_atr_ext": latest_dict.get("spy_atr_ext"),
             "qqq_atr_ext": latest_dict.get("qqq_atr_ext"),
@@ -425,6 +518,7 @@ def render_dashboard_html(
                 for r in sorted(dir_dicts, key=lambda x: (x.get("delta_lift") or 0.0))[:5]
             ],
         },
+        "swing_radar": swing_radar.to_dict() if swing_radar is not None else None,
     }
     return html, summary
 

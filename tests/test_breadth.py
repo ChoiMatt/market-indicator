@@ -166,6 +166,7 @@ def test_breadth_universes_4pct_counts_10d_ratio_and_sma_exclusions() -> None:
     # %>20D & %>50D exclude EEE (<20 bars): AAA is above SMA, BBB is below SMA -> 50.0%
     assert math.isclose(last["pct_above_20d"], 50.0, rel_tol=1e-12)
     assert math.isclose(last["pct_above_50d"], 50.0, rel_tol=1e-12)
+    assert math.isclose(last["breadth_spread"], 0.0, abs_tol=1e-12)
     # U_mom on final day = {AAA (ret_63d=+5%), CCC (ret_63d=+30%)} -> N=2, MLT=1 -> MLI=50%
     assert last["mom_universe_n"] == 2
     assert last["mlt_n"] == 1
